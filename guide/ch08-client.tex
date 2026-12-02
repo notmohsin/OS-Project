@@ -1,0 +1,222 @@
+% =====================================================================
+\chapter{\texttt{client.cpp}: the Client}
+\label{ch:client}
+% =====================================================================
+
+The client is a thin program: it turns what the user types into protocol
+lines, and turns protocol lines from the server into readable output. It
+stores nothing on disk. Its interesting part is concurrency: two threads
+share one screen and one socket.
+
+\section{The header comment}
+
+\src{client.cpp}{1}{28}
+
+Lines 16--25 contain the whole concurrency design of the client:
+
+\begin{itemize}
+  \item The \textbf{main thread} waits for the keyboard and is the only
+    thread that \emph{writes} to the socket.
+  \item The \textbf{receiver thread} waits for the server and is the only
+    thread that \emph{reads} from the socket.
+  \item One writer and one reader on a socket need no lock: TCP sockets are
+    full-duplex, and the kernel keeps the two directions completely
+    separate.
+  \item Both threads \emph{print}, so printing is protected by
+    \code{printMutex}.
+\end{itemize}
+
+\section{Includes and shared state}
+
+\src{client.cpp}{30}{44}
+
+\begin{description}
+  \item[43] \code{printMutex}: one thread prints at a time.
+  \item[44] \code{quitting}: set by the main thread when the user types
+    \code{shutdown}, read by the receiver thread to tell ``I closed the
+    connection on purpose'' from ``the server disappeared''.
+    \code{std::atomic<bool>} makes the write in one thread visible to the
+    other without a mutex.
+\end{description}
+
+\section{Printing: \texttt{printLine()} and \texttt{printPrompt()}}
+
+\src{client.cpp}{46}{59}
+
+The receiver may print a message while the user is looking at the
+\code{"> "} prompt. Without care the screen would show
+\code{"> Message from bob: hi"}. So \fn{printLine}:
+\begin{enumerate}
+  \item prints \texttt{"\textbackslash r"} (carriage return), which moves the
+    cursor back to the start of the current line, so the message
+    overwrites the prompt;
+  \item prints the text and a newline;
+  \item redraws \code{"> "} on the next line;
+  \item flushes, because \code{std::cout} would otherwise keep the prompt
+    in its buffer until the next newline (Section~\ref{sec:io}).
+\end{enumerate}
+All of that happens under \code{printMutex}, so a line from one thread can
+never be cut into by the other.
+
+\section{\texttt{endProcess()}: why \texttt{\_exit()}}
+
+\src{client.cpp}{61}{74}
+
+This is the one place in the project where a subtle OS detail changed the
+code (Section~\ref{sec:exit}):
+
+\begin{enumerate}
+  \item The main thread is blocked in \code{std::getline(std::cin, line)}.
+    While blocked, it holds the internal lock of \code{std::cin}.
+  \item The server shuts down; the receiver thread must end the program.
+  \item \code{exit()} runs the library clean-up, which flushes \emph{all}
+    standard streams, including \code{std::cin}. It needs \code{std::cin}'s
+    lock, which the main thread holds, so it waits.
+  \item The main thread only releases the lock when the user presses
+    Enter. The client hangs until then. We observed exactly this.
+\end{enumerate}
+
+\code{_exit(0)} is a direct system call that ends the process
+immediately. The kernel still closes all file descriptors (including the
+socket) and frees all memory, so nothing is leaked; we only skip the
+library's clean-up. Line 72 flushes \code{std::cout} by hand first, so no
+output already printed is lost.
+
+\section{\texttt{printHelp()}}
+
+\src{client.cpp}{76}{83}
+
+Adjacent string literals in C++ (\code{"a" "b"}) are joined by the
+compiler into one string, which is how the multi-line help text is
+written.
+
+\section{\texttt{receiverThread()}}
+
+\src{client.cpp}{85}{120}
+
+\begin{description}
+  \item[90] Block until the server sends a line. The loop runs until the
+    connection ends.
+  \item[91--92] Split off the message type.
+  \item[94--97] \code{MSG <sender> <text>}: split again and print the
+    format the specification requires: \code{Message from <sender>:
+    <text>}.
+  \item[98--103] \code{SHUTDOWN}: print the server's message and
+    ``Disconnected.'', then end the process. The prompt is \emph{not}
+    redrawn, because the program is ending.
+  \item[104--107] \code{ERR} gets an ``Error:'' prefix; \code{OK} and
+    \code{INFO} are printed as they are. Because of this generic handling,
+    new server commands need no change here.
+  \item[112] The loop ended because \fn{recvLine} failed. If the user typed
+    \code{shutdown}, the main thread closed the socket on purpose and is
+    already exiting, so just return.
+  \item[113--119] Otherwise the server vanished (crash, network failure,
+    or it cut us off). Say so and end the process. It must be ended
+    \emph{from this thread}, because the main thread is stuck in
+    \code{getline} and has no way of noticing.
+\end{description}
+
+\section{\texttt{connectAndLogin()}}
+
+\src{client.cpp}{122}{164}
+
+\begin{description}
+  \item[127] \code{ip} is taken by value (a copy) because line 128 may
+    change it.
+  \item[128] Allow \code{localhost} as a convenience.
+  \item[130--136] Build the server address. \fn{inet_pton} (``presentation
+    to network'') converts text like \code{"192.168.1.20"} into the 32-bit
+    binary address, and fails for anything that is not a valid IPv4
+    address (hostnames are not supported).
+  \item[138--144] Create a TCP socket and \fn{connect}. \fn{connect}
+    blocks until the TCP handshake completes or fails: connection refused
+    (no server on that port), unreachable network, or a firewall silently
+    dropping packets (then it takes a long time to fail). On failure, close
+    the socket and return $-1$, so the user can try again.
+  \item[148--153] Send \code{LOGIN <name>} and read the \emph{first} reply,
+    here in the main thread. The receiver thread has not been started yet,
+    so nothing else is reading the socket.
+  \item[155--161] Anything other than \code{OK} means the server refused
+    the name. The specification says the client then exits, so
+    \code{exit(1)}: status 1 signals failure to the shell. (\code{exit()}
+    is safe here, unlike in \fn{endProcess}, because no other thread is
+    running and nothing is blocked in \code{getline}.)
+  \item[162--163] Print the welcome text and return the connected socket.
+\end{description}
+
+\begin{ideabox}[why the first reply is read before starting the receiver]
+  If the receiver thread were already running, it would grab the reply,
+  and the main thread would have no simple way to learn whether the login
+  succeeded. Reading it synchronously keeps the login logic linear. This
+  only works because the server guarantees that \code{OK Welcome} (or
+  \code{ERR}) is the very first line it sends (Section~\ref{sec:race-welcome}).
+\end{ideabox}
+
+\section{\texttt{main()}}
+
+\subsection{Phase 1: not connected}
+
+\src{client.cpp}{166}{192}
+
+\begin{description}
+  \item[174] Loop until \code{fd} is a connected socket.
+  \item[176] \code{getline} fails at end of input (Ctrl+D): exit quietly.
+  \item[179--186] \code{connect <ip> <name>}: check both arguments are
+    present, then try. On failure \code{fd} stays $-1$ and the loop asks
+    again.
+  \item[187--191] \code{shutdown} exits; anything else gets a hint.
+\end{description}
+
+\subsection{Phase 2: start the receiver thread}
+
+\src{client.cpp}{194}{198}
+
+The receiver thread is created and immediately \emph{detached}: the
+program never joins it. That is safe because the process always ends with
+\code{return} from \code{main}, \code{exit()} or \code{_exit()}, and ending
+the process ends every thread in it.
+
+\subsection{Phase 2: the command loop}
+
+\src{client.cpp}{200}{246}
+
+Each branch validates its arguments locally and translates the command
+into one protocol line:
+
+\begin{center}
+\small
+\begin{tabular}{>{\ttfamily}l>{\ttfamily}l}
+\toprule
+\textrm{\textbf{User types}} & \textrm{\textbf{Client sends}} \\ \midrule
+sendmessage bob hi there & SEND bob hi there \\
+getmessages bob & GET bob \\
+deletemessages bob & DELETE bob \\
+getuserlist & LIST \\
+shutdown & QUIT \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{description}
+  \item[204] End of input (Ctrl+D) is treated like \code{shutdown}.
+  \item[207--209] An empty line just redraws the prompt.
+  \item[210--226] The four normal commands. Note that the main thread
+    \emph{never waits for a reply}: the receiver thread prints it whenever
+    it arrives. That is what lets incoming messages and replies appear in
+    any order without confusing anything.
+  \item[227--235] \code{shutdown}: set \code{quitting} first (so the
+    receiver knows the coming disconnect is intentional), send \code{QUIT},
+    shut down and close the socket, print the goodbye under
+    \code{printMutex}, and return from \code{main}, which ends the process
+    and with it the receiver thread.
+  \item[236--244] \code{help}, a repeated \code{connect}, and unknown
+    commands are handled locally; nothing is sent.
+\end{description}
+
+\begin{osbox}[the client as a concurrent program]
+  Even this small program needs three concurrency tools: a second thread
+  (to wait for two inputs at once), a mutex (for the shared screen), and
+  an atomic flag (for a simple one-way signal between the threads). And
+  it shows a real process-termination subtlety (\code{exit} versus
+  \code{_exit}) that only appears because the program is multi-threaded.
+\end{osbox}

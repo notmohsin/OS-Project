@@ -1,6 +1,7 @@
 # Build everything:   make
 # Run unit tests:     make test
 # Rebuild guide.pdf:  make guide      (needs pdflatex; source is in guide/)
+# Rebuild design.pdf: make design     (needs pdflatex; source is in design/)
 # Remove binaries:    make clean
 #
 # -std=c++17  use the C++17 standard
@@ -36,8 +37,19 @@ guide.pdf: guide/*.tex *.cpp *.h Makefile
 	done
 	cp guide/guide.pdf guide.pdf
 
+# The design document. Three passes: contents, references, "Page X of Y".
+design: design.pdf
+
+design.pdf: design/design.tex
+	cd design && for pass in 1 2 3; do \
+	    pdflatex -interaction=nonstopmode -halt-on-error design.tex > /dev/null \
+	    || { tail -n 30 design.log; exit 1; }; \
+	done
+	cp design/design.pdf design.pdf
+
 clean:
 	rm -f server client tests test_users.txt test_messages.txt messages.txt.tmp
 	rm -f guide/*.aux guide/*.log guide/*.toc guide/*.out guide/guide.pdf
+	rm -f design/*.aux design/*.log design/*.toc design/*.out design/design.pdf
 
-.PHONY: all test guide clean
+.PHONY: all test guide design clean

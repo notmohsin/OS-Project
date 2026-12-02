@@ -1,0 +1,695 @@
+% =====================================================================
+% design.tex  -  Design Document (deliverable 1 of the group project)
+% Build:  make design      (from the project folder)
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[a4paper,top=2.3cm,bottom=2.3cm,left=2.4cm,right=2.4cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[table]{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds}
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{caption}
+\usepackage{amsmath,amssymb}
+\usepackage{listings}
+\usepackage{lastpage}
+\usepackage[colorlinks=true,linkcolor=teal!70!black,urlcolor=teal!70!black]{hyperref}
+\hypersetup{pdftitle={Design Document: Multi-User Client-Server Messaging Application}}
+
+% ---------------------------------------------------------------- style
+\definecolor{ink}{HTML}{1E2B33}
+\definecolor{accent}{HTML}{0E7C7B}
+\definecolor{accentlight}{HTML}{E3F2F1}
+\definecolor{warm}{HTML}{C46A2B}
+\definecolor{warmlight}{HTML}{FBEDE2}
+\definecolor{greyline}{HTML}{B8C2C7}
+\definecolor{rowgrey}{HTML}{F3F5F6}
+
+\renewcommand{\familydefault}{\rmdefault}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5em}
+\setlength{\emergencystretch}{3em}
+\tolerance=1500
+\setlist{itemsep=0.1em,topsep=0.25em}
+
+\titleformat{\section}{\sffamily\Large\bfseries\color{ink}}{\color{accent}\thesection}{0.7em}{}[{\color{accent}\titlerule[0.8pt]}]
+\titleformat{\subsection}{\sffamily\large\bfseries\color{ink}}{\color{accent}\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\sffamily\normalsize\bfseries\color{accent}}{}{0em}{}
+\titlespacing*{\section}{0pt}{1.4em}{0.8em}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\sffamily\footnotesize\color{accent} DESIGN DOCUMENT}
+\fancyhead[R]{\sffamily\footnotesize Multi-User Messaging Application}
+\fancyfoot[R]{\sffamily\footnotesize Page \thepage\ of \pageref{LastPage}}
+\fancyfoot[L]{\sffamily\footnotesize Operating Systems -- Group Project}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.4pt}
+
+\captionsetup{font={small,sf},labelfont={bf,color=accent}}
+
+\newcommand{\cmd}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fn}[1]{\texttt{\detokenize{#1}()}}
+\newcommand{\req}[1]{\textsf{\textbf{\color{accent}#1}}}
+
+% decision record box (plain TikZ-free frame)
+\newenvironment{decision}[2]{%
+  \par\smallskip\noindent
+  \tabularx{\linewidth}{@{}>{\sffamily\small\bfseries\leavevmode\color{accent}}p{2.2cm}X@{}}
+  \arrayrulecolor{accent}\toprule
+  \multicolumn{2}{@{}l}{\sffamily\bfseries\color{ink} #1\quad{\mdseries\color{warm}#2}}\\ \midrule}
+ {\arrayrulecolor{accent}\bottomrule\endtabularx\par\smallskip}
+
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
+  backgroundcolor=\color{rowgrey},frame=leftline,rulecolor=\color{accent},
+  framerule=2pt,xleftmargin=6pt,framexleftmargin=6pt,upquote=true,breaklines=true}
+
+\tikzset{
+  box/.style={draw=ink,rounded corners=1.5pt,fill=white,align=center,font=\sffamily\small,inner sep=4pt},
+  tbox/.style={box,fill=accentlight,draw=accent},
+  wbox/.style={box,fill=warmlight,draw=warm},
+  ar/.style={-{Latex[length=2mm]},thick,draw=ink},
+  dar/.style={{Latex[length=2mm]}-{Latex[length=2mm]},thick,draw=accent},
+  lab/.style={font=\sffamily\scriptsize,fill=white,inner sep=1pt,align=center},
+}
+
+\begin{document}
+
+% ================================================================ title
+\begin{tikzpicture}[remember picture,overlay]
+  \fill[accent] (current page.north west) rectangle ([yshift=-5.2cm]current page.north east);
+  \node[anchor=north west, text=white, font=\sffamily, align=left] at ([xshift=2.4cm,yshift=-1.3cm]current page.north west) {%
+    {\small OPERATING SYSTEMS \textbullet\ GROUP PROJECT}\\[6pt]
+    {\huge\bfseries Design Document}\\[4pt]
+    {\Large Multi-User Client--Server Messaging Application}};
+\end{tikzpicture}
+\vspace*{4.3cm}
+
+\begin{center}
+\small\sffamily
+\renewcommand{\arraystretch}{1.3}
+\begin{tabularx}{0.92\linewidth}{>{\bfseries\color{ink}}l X >{\bfseries\color{ink}}l X}
+\toprule
+Platform & Linux, C++17, POSIX sockets & Programs & \cmd{server}, \cmd{client}, \cmd{tests} \\
+Build & \cmd{make}, \cmd{make test} & Storage & flat files (\cmd{users.txt}, \cmd{messages.txt}) \\
+Port & TCP 5555 & Tests & 55 automated checks \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\vspace{0.4em}
+\begin{center}
+\begin{minipage}{0.9\linewidth}
+\small\textbf{\sffamily Abstract.} This document describes the design of a
+multi-user messaging system made of one multi-threaded server process and
+any number of client processes, communicating over TCP sockets with a
+line-based text protocol. It states the requirements, presents the
+architecture (processes, threads, modules and data flow), specifies the
+protocol and the data structures, and explains in detail how threads
+synchronize access to shared data, including a lock hierarchy that makes
+deadlock impossible. It records the main design decisions with their
+alternatives, describes the persistence and shutdown strategies, and
+closes with the testing strategy and its results. A companion document,
+\emph{The Complete Code Guide} (\cmd{guide.pdf}), explains the source code
+line by line.
+\end{minipage}
+\end{center}
+
+{\small\sffamily\setcounter{tocdepth}{1}\tableofcontents}
+
+% ================================================================ 1
+\section{Introduction}
+
+\subsection{Purpose and scope}
+The goal of the project is to build a ``real-world'' system that uses the
+core Operating System concepts of the course: process management,
+threads, synchronization, inter-process communication, I/O management,
+file-system persistence and signal handling. The system lets users log in
+by name, see who is online, exchange messages in real time (or have them
+held until the receiver's next login), and read or delete their message
+history. All data is owned by the server; clients store nothing.
+
+\subsection{Definitions}
+\begin{tabularx}{\linewidth}{>{\bfseries}l X}
+Session & The period between a successful \cmd{LOGIN} and the end of that connection. \\
+Online user & A user with an active session; at most one session per user. \\
+Unread message & A message stored while its receiver was offline; shown once, at the next login. \\
+Connection & The server's object for one accepted client socket. \\
+Lock order & The fixed order in which a thread may acquire several mutexes. \\
+\end{tabularx}
+
+% ================================================================ 2
+\section{Requirements}
+
+\subsection{Functional requirements}
+\begin{center}
+\small
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\sffamily\bfseries\color{accent}}l X >{\raggedright\arraybackslash}p{3.6cm}}
+\toprule
+\rowcolor{white}\textsf{\textbf{ID}} & \textbf{Requirement} & \textbf{Realised by} \\ \midrule
+FR-1 & \cmd{connect <server IP> <user>}: authenticate against a list of valid users; on failure the client exits & \fn{handleLogin}, \fn{connectAndLogin} \\
+FR-2 & Reject a second simultaneous session of the same user & atomic check-and-insert \\
+FR-3 & Show unread messages at login & \fn{takeUnreadMessages} \\
+FR-4 & \cmd{sendmessage <user> <msg>}; error for an invalid user & SEND handler \\
+FR-5 & Display \cmd{Message from <sender>: <text>} in real time & client receiver thread \\
+FR-6 & Messages to offline users are delivered at their next login & \cmd{unread} flag \\
+FR-7 & \cmd{getmessages <user>}: full history with that user & GET handler \\
+FR-8 & \cmd{deletemessages <user>}: delete history with that user & DELETE handler \\
+FR-9 & \cmd{getuserlist}: list connected users & LIST handler \\
+FR-10 & Server shutdown broadcasts ``Server shutting down\ldots''; clients exit gracefully & shutdown sequence \\
+FR-11 & \cmd{shutdown} disconnects the client; server removes the user & QUIT, \fn{logoutUser} \\
+FR-12 & Server console shows events (``alice connected'') & \fn{logEvent} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Non-functional requirements}
+\begin{center}
+\small
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\sffamily\bfseries\color{accent}}l X}
+\toprule
+\rowcolor{white}\textsf{\textbf{ID}} & \textbf{Requirement} \\ \midrule
+NFR-1 & At least 5 concurrent clients. \\
+NFR-2 & Only the server stores messages; clients keep nothing after a session. \\
+NFR-3 & All messages are routed through the server; clients never connect to each other. \\
+NFR-4 & The protocol must be unambiguous. \\
+NFR-5 & Messages survive a server restart (persistence). \\
+NFR-6 & One misbehaving client (crashed, or not reading) must not affect the others. \\
+NFR-7 & No deadlock, no data race on shared structures. \\
+NFR-8 & Code modular, with separate files for networking, threading, database and command handling. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ================================================================ 3
+\section{System architecture}
+
+\subsection{Deployment view}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=5mm and 12mm]
+  \node[tbox, minimum width=3.4cm, minimum height=1.2cm] (c1) {\textbf{client}\\\scriptsize laptop A (alice)};
+  \node[tbox, minimum width=3.4cm, minimum height=1.2cm, below=of c1] (c2) {\textbf{client}\\\scriptsize laptop B (bob)};
+  \node[tbox, minimum width=3.4cm, minimum height=1.2cm, below=of c2] (c3) {\textbf{client}\\\scriptsize laptop C (carol)};
+  \node[box, draw=none, fill=none, below=1mm of c3, font=\sffamily\scriptsize] {\ldots up to any number};
+  \node[wbox, minimum width=4.2cm, minimum height=2.4cm, right=3.6cm of c2] (srv) {\textbf{server}\\[2pt]\scriptsize one process\\\scriptsize listens on TCP port 5555};
+  \node[box, below=8mm of srv, xshift=-11mm, shape=cylinder, shape border rotate=90, aspect=0.25, minimum height=1cm, fill=rowgrey] (u) {users.txt};
+  \node[box, below=8mm of srv, xshift=11mm, shape=cylinder, shape border rotate=90, aspect=0.25, minimum height=1cm, fill=rowgrey] (m) {messages.txt};
+  \foreach \c in {c1,c2,c3} \draw[dar] (\c.east) -- (srv.west);
+  \node[lab] at ($(c2.east)!0.5!(srv.west)+(0,0.35)$) {TCP / IPv4\\one line per message};
+  \draw[ar] (srv) -- (u); \draw[ar] (srv) -- (m);
+  \node[draw=greyline, dashed, rounded corners, fit=(srv)(u)(m), inner sep=3mm, label={[font=\sffamily\scriptsize]above:server machine}] {};
+\end{tikzpicture}
+\caption{Deployment: a star topology. Every message passes through the server (NFR-3).}
+\end{figure}
+
+\subsection{Module (component) view}
+
+The code is split into modules with one responsibility each (NFR-8), and
+dependencies only point downwards:
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=6mm and 6mm]
+  \node[wbox, minimum width=3.6cm] (srv) {\textbf{server.cpp}\\\scriptsize threading, signals, main loop};
+  \node[tbox, minimum width=3.6cm, right=2.6cm of srv] (cli) {\textbf{client.cpp}\\\scriptsize CLI + receiver thread};
+  \node[wbox, minimum width=3.6cm, below=of srv] (cmd) {\textbf{commands.h/.cpp}\\\scriptsize command handling, sessions};
+  \node[wbox, minimum width=3.6cm, below=of cmd] (sto) {\textbf{storage.h/.cpp}\\\scriptsize flat-file database};
+  \node[box, minimum width=9cm, below=8mm of sto, xshift=2.9cm, fill=rowgrey] (com) {\textbf{common.h}\quad\scriptsize port, protocol, \texttt{sendLine}/\texttt{recvLine}, parsing helpers};
+  \node[box, right=2.6cm of sto, minimum width=3.6cm, fill=white, draw=greyline] (tst) {\textbf{tests.cpp}\\\scriptsize 55 unit tests};
+  \draw[ar] (srv) -- (cmd); \draw[ar] (cmd) -- (sto);
+  \draw[ar] (sto.south) -- (sto.south |- com.north);
+  \draw[ar] (cli.south) -- (cli.south |- com.north);
+  \draw[ar] (tst) -- (cmd); \draw[ar] (tst) -- (sto);
+  \draw[ar] (cmd.west) -- ++(-5mm,0) |- (com.west);
+\end{tikzpicture}
+\caption{Modules and their dependencies (arrow = ``uses'').}
+\end{figure}
+
+\subsection{Process and thread view}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=3mm and 8mm]
+  % server
+  \node[wbox, minimum width=4.4cm] (m) {main thread\\\scriptsize select(): listen socket + keyboard\\\scriptsize accept, reap, shutdown};
+  \node[box, minimum width=4.4cm, below=of m] (t1) {client thread: alice};
+  \node[box, minimum width=4.4cm, below=of t1] (t2) {client thread: bob};
+  \node[box, minimum width=4.4cm, below=of t2] (t3) {client thread: carol};
+  \node[draw=warm, thick, rounded corners, fit=(m)(t3), inner sep=3mm, label={[font=\sffamily\small\bfseries]above:server process}] (sp) {};
+  % shared
+  \node[tbox, right=1.2cm of t1, minimum width=3.3cm] (ou) {onlineUsers\\\scriptsize\ttfamily onlineMutex};
+  \node[tbox, below=of ou, minimum width=3.3cm] (ms) {messages\\\scriptsize\ttfamily storageMutex};
+  \node[tbox, below=of ms, minimum width=3.3cm] (cs) {Connection objects\\\scriptsize\ttfamily writeMutex each};
+  \node[draw=accent, dashed, rounded corners, fit=(ou)(cs), inner sep=2mm, label={[font=\sffamily\scriptsize]above:shared data}] (sd) {};
+  \foreach \t in {t1,t2,t3} \draw[ar, draw=greyline] (\t.east) -- (sd.west |- \t.east);
+  % client
+  \node[tbox, left=1.6cm of t1, minimum width=3.1cm] (cm) {main thread\\\scriptsize keyboard $\rightarrow$ socket};
+  \node[tbox, below=of cm, minimum width=3.1cm] (cr) {receiver thread\\\scriptsize socket $\rightarrow$ screen};
+  \node[draw=accent, thick, rounded corners, fit=(cm)(cr), inner sep=3mm, label={[font=\sffamily\small\bfseries]above:client process (alice)}] (cp) {};
+  \draw[dar] (cp.east) -- node[lab, above]{socket} (t1.west);
+\end{tikzpicture}
+\caption{Threads. The server has $1 + N$ threads for $N$ clients; each client has 2.}
+\end{figure}
+
+\subsection{Data flow of one message}
+
+\begin{enumerate}[label=\textsf{\color{accent}\arabic*.}]
+  \item alice's \textbf{main thread} reads \cmd{sendmessage bob hi} and sends \cmd{SEND bob hi}.
+  \item alice's \textbf{server thread} looks up bob and stores the message (as unread if bob is offline) in one critical section.
+  \item If bob is online, the same thread writes \cmd{MSG alice hi} to bob's socket under bob's write lock.
+  \item bob's \textbf{receiver thread} prints \cmd{Message from alice: hi}; alice's receiver prints the confirmation.
+\end{enumerate}
+
+% ================================================================ 4
+\section{Protocol design}
+
+Every message is one line of ASCII text terminated by \cmd{\n} (framing
+over the TCP byte stream). The first word is the message type; a free-text
+field, when present, is always the last field. Usernames are single words.
+These three rules make every line parse in exactly one way (NFR-4).
+
+\subsection{Grammar}
+\begin{lstlisting}
+client-line  = "LOGIN " user | "SEND " user " " text | "GET " user
+             | "DELETE " user | "LIST" | "QUIT"
+server-line  = "OK " text | "ERR " text | "INFO " text
+             | "MSG " user " " text | "SHUTDOWN " text
+user         = 1*( any character except space, '|' and newline )
+text         = *( any character except newline )        ; may contain spaces and '|'
+line length  <= 4096 characters
+\end{lstlisting}
+
+\subsection{Rules of the conversation}
+\begin{itemize}
+  \item The first client line must be \cmd{LOGIN}; anything else is refused and the connection closed.
+  \item The first server line after \cmd{LOGIN} is always \cmd{OK} or \cmd{ERR}. The server guarantees this even when other users are sending to the new user at that moment (Section~\ref{sec:races}).
+  \item After a successful login: \cmd{INFO} with the unread count, then one \cmd{MSG} per unread message.
+  \item Replies and incoming \cmd{MSG} lines may interleave; every line is self-contained, so the client prints each on arrival.
+  \item \cmd{SHUTDOWN} may arrive at any time; the client prints it and exits.
+\end{itemize}
+
+% ================================================================ 5
+\section{Server design}
+
+\subsection{Data structures}
+
+\begin{center}
+\footnotesize
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{>{\ttfamily\raggedright\arraybackslash}p{3.3cm}>{\ttfamily\raggedright\arraybackslash}p{4.4cm}X}
+\toprule
+\rowcolor{white}\textrm{\textbf{Structure}} & \textbf{Type} & \textbf{Purpose} \\ \midrule
+struct Message & from, to, unread, text & One stored message. \\
+messages & vector<Message> & All messages, oldest first; in-memory copy of \cmd{messages.txt}. \\
+validUsers & vector<string> & Names from \cmd{users.txt}; read-only after start-up. \\
+struct Connection & fd, writeMutex & One client socket. Closes the socket in its destructor. \\
+ConnPtr & shared\_ptr<Connection> & Reference-counted handle; the socket stays open while any thread holds one. \\
+onlineUsers & map<string, ConnPtr> & Who is online, and how to reach them; sorted by name. \\
+connections & set<ConnPtr> & Every open connection, for the shutdown broadcast. \\
+finishedThreads & vector<thread::id> & Client threads that have ended and must be joined. \\
+threads & map<id, thread> & Running client threads; touched only by the main thread. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Thread model}
+
+\textbf{Thread-per-connection with blocking I/O.} The main thread accepts
+connections; each accepted socket gets its own thread, which blocks in
+\fn{recv} until its client sends a command, handles it, and replies. A
+blocked thread consumes no CPU, so this model is simple and efficient at
+the scale of the project. The main thread uses \fn{select} to wait on its
+two inputs (the listening socket and the keyboard) with a 1-second timeout,
+which also lets it notice the shutdown flag and reap finished threads.
+
+\subsection{Main loop}
+\begin{lstlisting}
+install SIGINT/SIGTERM handler (sets stopRequested); ignore SIGPIPE
+load users.txt and messages.txt
+socket -> SO_REUSEADDR -> bind(5555) -> listen(16)
+while not stopRequested:
+    join every thread on the finished list
+    select(listen socket, keyboard, timeout = 1 s)
+    keyboard "quit"   -> stopRequested = 1
+    listen readable   -> fd = accept(); conn = Connection(fd)   (sets send timeout)
+                         register conn; start thread with SIGINT/SIGTERM blocked
+shutdown sequence (Section 9)
+\end{lstlisting}
+
+\subsection{Session life cycle}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=9mm and 15mm,
+  st/.style={box, rounded corners=7pt, minimum width=2.5cm, minimum height=0.85cm}]
+  \node[st, fill=rowgrey] (acc) {accepted};
+  \node[st, fill=accentlight, right=of acc] (in) {logged in};
+  \node[st, fill=warmlight, right=of in] (clean) {clean-up};
+  \node[st, right=of clean] (reaped) {joined};
+  \draw[ar] (acc) -- node[lab, above]{LOGIN ok} (in);
+  \draw[ar] (in) -- node[lab, below=1mm]{QUIT / EOF /\\ send failure /\\ server stop} (clean);
+  \draw[ar] (acc.south) -- ++(0,-14mm) -| node[lab, pos=0.25, below]{bad first line, LOGIN rejected, EOF} (clean.south);
+  \draw[ar] (clean) -- node[lab, above]{main loop} (reaped);
+  \path (in) edge[ar, loop above, looseness=5] node[lab, above]{command / reply} (in);
+\end{tikzpicture}
+\caption{States of one client thread. Clean-up = log out, unregister, drop the connection, report finished.}
+\end{figure}
+
+\subsection{Command handling}
+One dispatcher, \fn{handleCommand}, with one branch per command. Every
+branch validates its arguments, performs the operation through the storage
+or session functions, and answers with \cmd{OK}, \cmd{INFO} or \cmd{ERR}.
+Adding a command means adding one branch on each side.
+
+% ================================================================ 6
+\section{Client design}
+
+The client has two threads because it must wait for two independent
+inputs at once:
+
+\begin{center}
+\small
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{>{\bfseries}p{2.6cm}XX}
+\toprule
+\rowcolor{white} & \textbf{Main thread} & \textbf{Receiver thread} \\ \midrule
+Waits for & keyboard (\cmd{getline}) & server (\fn{recv}) \\
+Socket use & writes only & reads only \\
+Does & parse command, validate, send one protocol line & print \cmd{MSG}/\cmd{OK}/\cmd{INFO}/\cmd{ERR}; exit on \cmd{SHUTDOWN} or lost connection \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{itemize}
+  \item \textbf{No socket lock is needed}: one writer and one reader on a full-duplex socket.
+  \item \textbf{The screen is shared}: both threads print through \cmd{printMutex}. An incoming message first returns the cursor to the line start so it replaces the prompt.
+  \item \textbf{Login is synchronous}: the main thread sends \cmd{LOGIN} and reads the first reply itself, before the receiver thread exists. On \cmd{ERR} the client exits with status 1 (FR-1).
+  \item \textbf{Termination}: the receiver ends the process with \fn{_exit}, because \fn{exit} would wait for the stdin lock held by the main thread blocked in \cmd{getline}.
+  \item \textbf{Nothing is written to disk} (NFR-2).
+\end{itemize}
+
+% ================================================================ 7
+\clearpage
+\section{Concurrency design}
+\label{sec:concurrency}
+
+\subsection{Shared resources and their guards}
+
+\begin{center}
+\small
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.6cm}>{\ttfamily\raggedright\arraybackslash}p{3.4cm}X}
+\toprule
+\rowcolor{white}\textbf{Resource} & \textrm{\textbf{Guard}} & \textbf{Accessed by} \\ \midrule
+\cmd{messages} + \cmd{messages.txt} & storageMutex & every client thread \\
+\cmd{onlineUsers} & onlineMutex & login, logout, SEND, LIST \\
+writing to one client socket & that Connection's writeMutex & the client's own thread; senders of chat messages; shutdown \\
+server console & logMutex & all threads \\
+\cmd{connections} & connMutex & main thread; exiting client threads \\
+\cmd{finishedThreads} & finishedMutex & exiting client threads; main thread \\
+\cmd{stopRequested} & \textrm{\cmd{volatile sig_atomic_t}} & signal handler; main loop \\
+\cmd{validUsers} & \textrm{none: immutable} & all (read-only after start-up) \\
+client screen & printMutex & client's two threads \\
+\cmd{quitting} (client) & \textrm{\cmd{std::atomic<bool>}} & client's two threads \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+All locking uses \cmd{std::lock_guard} (RAII), so a lock is released on
+every exit path. Critical sections are kept short: data is copied out
+under the lock and used after the lock is released.
+
+\subsection{Lock hierarchy and deadlock freedom}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=4mm]
+  \node[wbox, minimum width=5cm] (l1) {\textbf{L1}\quad Connection::writeMutex};
+  \node[wbox, minimum width=5cm, below=of l1] (l2) {\textbf{L2}\quad onlineMutex};
+  \node[wbox, minimum width=5cm, below=of l2] (l3) {\textbf{L3}\quad storageMutex};
+  \node[wbox, minimum width=5cm, below=of l3] (l4) {\textbf{L4}\quad logMutex};
+  \draw[ar] ([xshift=-2.9cm]l1.west) -- node[lab, left=1mm]{acquire\\in this\\direction\\only} ([xshift=-2.9cm]l4.west);
+  \node[box, right=1.4cm of l2, align=left, draw=greyline, font=\sffamily\scriptsize] {%
+    \textbf{Isolated} (never held while\\ taking another lock):\\ connMutex, finishedMutex,\\ printMutex\\[3pt]
+    \textbf{Never} two L1 locks at once};
+\end{tikzpicture}
+\caption{The lock hierarchy.}
+\end{figure}
+
+\textbf{Rule.} A thread holding a lock at level $i$ may only request locks
+at a level $j > i$; it never holds two L1 locks; isolated locks are never
+held while requesting another.
+
+\textbf{Argument.} A deadlock requires a circular wait
+$T_1 \rightarrow T_2 \rightarrow \dots \rightarrow T_k \rightarrow T_1$ in
+which each $T_i$ holds $L_i$ and requests $L_{i+1}$. Under the rule,
+$\mathrm{level}(L_1) < \mathrm{level}(L_2) < \dots <
+\mathrm{level}(L_1)$, a contradiction. Hence the Coffman condition
+\emph{circular wait} can never hold and the server is deadlock-free
+(NFR-7).
+
+\textbf{Compliance.} The only nested acquisitions in the code are:
+\begin{itemize}
+  \item login: L1 (own connection) $\rightarrow$ L2 $\rightarrow$ L3, and L1 $\rightarrow$ L4;
+  \item SEND: L2 $\rightarrow$ L3; the subsequent write to the receiver (L1) happens after L2 is released.
+\end{itemize}
+In addition, no lock is taken inside the signal handler, and \fn{join} is
+never called while holding a lock.
+
+\subsection{Race conditions addressed}
+\label{sec:races}
+
+\begin{center}
+\small
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}p{5.5cm}>{\raggedright\arraybackslash}p{5.3cm}}
+\toprule
+\rowcolor{white}\textbf{Race} & \textbf{Interleaving that would fail} & \textbf{Design response} \\ \midrule
+\endhead
+Duplicate login & Two logins both see ``not online'', both insert & Check and insert in one L2 critical section \\
+Lost update on \cmd{messages} & Concurrent \cmd{push_back} reallocations & Every storage operation under L3 \\
+Interleaved output & Two senders' partial writes mix on bob's socket & Every write under bob's L1 \\
+Unread shown twice & Two readers fetch before either marks read & Fetch and mark in one L3 section \\
+Offline message missed & Sender sees ``offline''; receiver logs in and collects unread; sender then stores as unread & Lookup + store, and insert + collect, each in one L2 section; they serialize \\
+Message before welcome & New user is visible; a \cmd{MSG} overtakes \cmd{OK Welcome}; client reports a failed login & New connection's L1 held from before insertion until welcome and unread messages are sent \\
+Wrong recipient (fd reuse) & Receiver disconnects, fd closed and reused by a new client before the sender writes & Socket closed only when the last \cmd{ConnPtr} is released \\
+Stuck client & A full send buffer blocks a sender forever while it holds a global lock & Per-client L1 and a 2\,s \cmd{SO_SNDTIMEO}; failing client is shut down \\
+Shutdown vs. exit & Main joins while holding \cmd{connMutex}, which exiting threads need & Copy the list, release, then send and join \\
+\bottomrule
+\end{longtable}
+\end{center}
+
+% ================================================================ 8
+\section{Storage design}
+
+\subsection{Format}
+\cmd{users.txt}: one name per line; blank lines and \texttt{\#} comments are
+ignored. \cmd{messages.txt}: one message per line,
+\cmd{from|to|unread|text}. Only the first three \cmd{|} are separators, so
+the text may contain \cmd{|}; it cannot contain a newline because the
+protocol forbids it. Malformed lines are skipped when loading.
+
+\subsection{Operations}
+\begin{center}
+\small
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.8cm}Xl}
+\toprule
+\rowcolor{white}\textbf{Operation} & \textbf{Disk action} & \textbf{Cost} \\ \midrule
+start-up & read whole file; rewrite it cleanly & $O(n)$ \\
+save a message & append one line (\cmd{O_APPEND}) & $O(1)$ \\
+history (\cmd{getmessages}) & none: served from memory & $O(n)$ scan \\
+delete conversation & rewrite: temp file + \fn{rename} & $O(n)$ \\
+deliver unread at login & set flags; rewrite: temp file + \fn{rename} & $O(n)$ \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Crash consistency}
+\begin{itemize}
+  \item A full rewrite goes to \cmd{messages.txt.tmp}, then \fn{rename} atomically replaces the real file: a reader or a restarted server sees the complete old or the complete new file, never a mixture.
+  \item An append that is cut off by a crash leaves at most one damaged last line; it is dropped at the next start-up, when the file is rewritten cleanly.
+  \item Data is handed to the kernel before each storage call returns, so it survives the server process being killed. It is not \fn{fsync}ed, so a power failure may lose the last few seconds (accepted trade-off).
+\end{itemize}
+
+% ================================================================ 9
+\section{Signals and shutdown}
+
+\begin{center}
+\small
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\ttfamily}l X}
+\toprule
+\rowcolor{white}\textrm{\textbf{Signal}} & \textbf{Handling} \\ \midrule
+SIGINT, SIGTERM & \fn{sigaction} handler sets \cmd{stopRequested} only (async-signal-safe). Blocked in every client thread with \fn{pthread_sigmask}, so the kernel delivers it to the main thread and interrupts \fn{select} immediately. No \cmd{SA_RESTART}. \\
+SIGPIPE & Ignored; \fn{send} also uses \cmd{MSG_NOSIGNAL}. A vanished client cannot kill the server. \\
+SIGKILL & Cannot be handled; clients detect the closed connection and exit with ``Lost connection''. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Graceful shutdown sequence} (Ctrl+C, \cmd{kill}, or typing \cmd{quit}):
+\begin{enumerate}[label=\textsf{\color{accent}\arabic*.}]
+  \item The main loop sees the flag and leaves; the listening socket is closed.
+  \item The connection list is copied under \cmd{connMutex}, which is then released.
+  \item Each connection is sent the broadcast line\\\cmd{SHUTDOWN Server shutting down...},\\then \cmd{shutdown(SHUT_RDWR)}, which wakes its server thread from \fn{recv}.
+  \item Each client prints the message and exits; each server thread logs its user out and finishes.
+  \item The main thread joins every thread, logs completion, and exits. Measured: 0.05\,s after \cmd{SIGINT}.
+\end{enumerate}
+
+% ================================================================ 10
+\section{Design decisions}
+
+\begin{decision}{D1 \quad Concurrency model}{thread per client}
+Options & (a) thread per client, blocking I/O; (b) single thread with \fn{select}/\fn{epoll} and non-blocking sockets; (c) process per client. \\
+Choice & (a), with \fn{select} for the main thread's own inputs. \\
+Reason & Straight-line command code; demonstrates threads and synchronization as the specification requires; adequate for the expected scale. (c) would need shared memory for the online list and messages. \\
+Cost & One stack per client; requires careful locking (Section~\ref{sec:concurrency}). \\
+\end{decision}
+
+\begin{decision}{D2 \quad Wire format}{line-based text}
+Options & binary structs; length-prefixed frames; newline-terminated text. \\
+Choice & Newline-terminated text, type first, free text last. \\
+Reason & Unambiguous with simple rules; readable and testable with \cmd{nc}; no byte-order or padding issues. \\
+Cost & Text cannot contain newlines; byte-by-byte reading is slower (irrelevant at this scale). \\
+\end{decision}
+
+\begin{decision}{D3 \quad Database}{flat files + in-memory index}
+Options & SQLite; flat files. \\
+Choice & Flat files, loaded into memory; append for new messages, atomic rewrite for changes. \\
+Reason & No external dependency; inspectable with \cmd{cat}; persistence and crash safety still demonstrated. \\
+Cost & History limited by RAM; deletes are $O(n)$. \\
+\end{decision}
+
+\begin{decision}{D4 \quad Socket writes}{one lock per client + send timeout}
+Options & one global send lock; one lock per client; per-client queue and writer thread. \\
+Choice & One lock per client, \cmd{SO_SNDTIMEO} = 2\,s, disconnect on failure. \\
+Reason & A client that stops reading delays only writes to itself, and only for a bounded time (NFR-6). A review showed the global lock let one stuck client freeze the server. \\
+Cost & A client paused for long under heavy traffic is disconnected. \\
+\end{decision}
+
+\begin{decision}{D5 \quad Connection lifetime}{reference counting}
+Options & raw fds closed by the client thread; \cmd{shared_ptr<Connection>}. \\
+Choice & \cmd{shared_ptr}; \fn{close} only in the destructor. \\
+Reason & An fd number cannot be reused by a new client while any thread may still write to the old one (same principle as the kernel's open-file reference count). \\
+\end{decision}
+
+\begin{decision}{D6 \quad Thread reclamation}{join finished threads continuously}
+Options & join all at shutdown; detach; join as they finish. \\
+Choice & Each thread reports its id when done; the main loop joins it within 1\,s. \\
+Reason & No accumulation of ``zombie'' threads on a long-running server, while shutdown can still wait for every thread. \\
+\end{decision}
+
+% ================================================================ 11
+\section{Testing strategy}
+
+\subsection{Levels}
+\begin{enumerate}[label=\textsf{\color{accent}\arabic*.}]
+  \item \textbf{Unit tests} of pure functions and the storage layer.
+  \item \textbf{Component tests} of the command handlers with no network: \fn{socketpair} provides connected socket pairs inside one process; one end is given to the handler as a client socket, replies are read from the other end.
+  \item \textbf{Concurrency tests} that run real threads against the shared structures.
+  \item \textbf{System tests} with the real \cmd{server} and several \cmd{client} processes, following the demo script.
+\end{enumerate}
+
+\subsection{Test matrix}
+\begin{center}
+\small
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\sffamily\bfseries\color{accent}}l X l l}
+\toprule
+\rowcolor{white}\textsf{\textbf{Group}} & \textbf{What is verified} & \textbf{Requirements} & \textbf{Checks} \\ \midrule
+T1 & \fn{trim}, \fn{splitFirstWord} & NFR-4 & 5 \\
+T2 & file format round trip, rejection of bad lines & NFR-5 & 4 \\
+T3 & storage: conversations, unread once, persistence across reload, delete & FR-3/6/7/8, NFR-5 & 12 \\
+T4 & every command and error path through the handlers & FR-1--9, FR-11 & 26 \\
+T5 & 500 concurrent saves; 5 simultaneous logins as one user & FR-2, NFR-7 & 3 \\
+T6 & stuck client: others answered within 0.25\,s, sender times out, stuck client dropped & NFR-6 & 3 \\
+T7 & 200 logins racing sends: welcome always first, no message lost & FR-3/6, NFR-7 & 2 \\
+\midrule
+\rowcolor{white} & \textbf{Total} & & \textbf{55 / 55 pass} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Validating the tests}
+The concurrency tests were validated by \emph{mutation}: each earlier,
+faulty design was restored in a copy of the code. A global send lock
+failed T6; storing outside the online lock failed T7; logging in without
+the write lock failed T7. Every mutant was detected.
+
+\subsection{System test results}
+\begin{itemize}
+  \item Live and offline delivery, history, deletion, duplicate and unknown logins, shutdown broadcast and restart with persisted history: all as specified.
+  \item One client flooded with 3000 messages while never reading: another client's \cmd{getuserlist} answered in under 1\,ms; the stuck client was disconnected.
+  \item After 21 connect/quit cycles the server's thread count returned to $1 + $ connected clients.
+  \item Shutdown completed 0.05\,s after \cmd{SIGINT}.
+\end{itemize}
+
+% ================================================================ 12
+\section{OS concept traceability}
+
+\begin{center}
+\small
+\rowcolors{2}{rowgrey}{white}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{>{\bfseries}p{3.2cm}X}
+\toprule
+\rowcolor{white}\textbf{Concept} & \textbf{Where it appears in the design} \\ \midrule
+Process management & Separate server and client processes; kernel closes a dead client's socket (detected as EOF); \fn{exit} vs \fn{_exit}; exit status on failed login. \\
+Concurrency \& threading & Thread per client; two client threads; join/detach; continuous reaping of finished threads. \\
+Synchronization & Seven mutexes with RAII; atomic check-and-act sections; lock hierarchy (deadlock prevention by breaking circular wait); atomics; reference counting. \\
+IPC & TCP sockets (\fn{socket}, \fn{bind}, \fn{listen}, \fn{accept}, \fn{connect}, \fn{send}, \fn{recv}); framing; byte order; \fn{socketpair} in tests. \\
+I/O management & \fn{select} multiplexing with timeout; blocking I/O bounded by \cmd{SO_SNDTIMEO}; TCP flow control. \\
+File system \& persistence & Flat files; \cmd{O_APPEND}; atomic \fn{rename}; page cache vs. \fn{fsync}. \\
+Signal handling & \fn{sigaction}; async-signal-safe flag; per-thread signal masks; \cmd{SIGPIPE} ignored; graceful broadcast shutdown. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ================================================================ 13
+\section{Work distribution}
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.6}
+\begin{tabularx}{\linewidth}{>{\bfseries}p{3.4cm}X}
+\toprule
+\textbf{Member} & \textbf{Responsibility} \\ \midrule
+\rule{0pt}{1em} & Networking and protocol (\cmd{common.h}), client (\cmd{client.cpp}) \\
+ & Server threading and signals (\cmd{server.cpp}) \\
+ & Command handling and sessions (\cmd{commands.h/.cpp}) \\
+ & Storage (\cmd{storage.h/.cpp}), tests (\cmd{tests.cpp}), documentation \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ================================================================ 14
+\section{Limitations and future work}
+\begin{itemize}
+  \item \textbf{Scale}: thread per client and an in-memory history suit tens to hundreds of users; an \fn{epoll} event loop and SQLite would be the next steps.
+  \item \textbf{Durability}: no \fn{fsync}; add it after each write if power-loss safety is required.
+  \item \textbf{Security}: no passwords or encryption; TLS and authentication would be needed outside a lab.
+  \item \textbf{Configuration}: \cmd{users.txt} is read only at start-up; IPv4 numeric addresses only.
+  \item \textbf{Slow clients}: a client unable to accept data for 2\,s is disconnected rather than queued.
+\end{itemize}
+
+\end{document}

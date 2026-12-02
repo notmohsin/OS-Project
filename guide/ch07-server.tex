@@ -1,0 +1,391 @@
+% =====================================================================
+\chapter{\texttt{server.cpp}: Sockets, Threads and Signals}
+\label{ch:server}
+% =====================================================================
+
+\file{server.cpp} is the ``threading'' file of the rubric. It creates the
+listening socket, runs the main loop, starts one thread per client, reaps
+finished threads, handles signals, and performs the graceful shutdown. It
+contains no command logic at all; that is all in \file{commands.cpp}.
+
+\section{The header comment}
+
+\src{server.cpp}{1}{40}
+
+This comment is the whole file in miniature; read it again after this
+chapter. Three answers to examiner questions are already here: why
+\fn{select} has a 1-second timeout (lines 26--30), why the signal handler
+only sets a flag (lines 33--36), and why client threads block the stop
+signals (lines 37--38).
+
+\section{Includes and global state}
+
+\src{server.cpp}{42}{76}
+
+\begin{description}
+  \item[63] \code{stopRequested}: the shutdown flag. It is written by the
+    signal handler (and by the \code{quit} command) and read by the main
+    loop. \code{volatile} tells the compiler the value can change at any
+    moment, outside the normal flow of the program, so it must re-read it
+    from memory on every loop iteration instead of keeping a copy in a
+    register. \code{sig_atomic_t} is an integer type the standard
+    guarantees is read and written in one indivisible step, even when a
+    signal interrupts.
+  \item[68--69] \code{connections}: every open client connection, logged in
+    or not. At shutdown the server must notify \emph{all} of them,
+    including a client that has connected but not yet sent \code{LOGIN},
+    which would not be in \code{onlineUsers}. Protected by \code{connMutex}.
+  \item[75--76] \code{finishedThreads}: the ids of client threads that have
+    finished and are waiting to be joined. Protected by
+    \code{finishedMutex}.
+\end{description}
+
+Both \code{connMutex} and \code{finishedMutex} are always taken \emph{on
+their own}: no code ever holds one of them while taking another lock, so
+they can never be part of a deadlock cycle.
+
+\section{\texttt{onSignal()}}
+
+\src{server.cpp}{78}{81}
+
+The entire signal handler is one assignment. It does not print, lock,
+send or allocate, because it could be running in the middle of any of
+those operations in the interrupted thread (Section~\ref{sec:signals}).
+The \code{int} parameter is the signal number; we do not need it, so it is
+unnamed (which also avoids an ``unused parameter'' warning).
+
+% ---------------------------------------------------------------------
+\section{\texttt{clientThread()}: the life of one client}
+
+Every connected client gets one thread running this function. It receives
+its \code{ConnPtr} by value, so the thread owns one reference to the
+\code{Connection} for as long as it runs.
+
+\subsection{Step 1: the login line}
+
+\src{server.cpp}{83}{100}
+
+\begin{description}
+  \item[89] \code{me} stays empty until login succeeds. It is the identity
+    used for every later command, so it can only come from a successful
+    \fn{handleLogin}.
+  \item[92] Read the first line. This \textbf{blocks} until the client
+    sends something (or disconnects, in which case \fn{recvLine} returns
+    \code{false} and the thread goes straight to clean-up).
+  \item[94--96] It must be \code{LOGIN <name>}. If \fn{handleLogin}
+    accepts it, remember the name.
+  \item[98] Anything else is refused, and the thread ends (the connection
+    is closed). A raw client that just connects and types commands cannot
+    skip authentication.
+\end{description}
+
+\subsection{Step 2: the command loop}
+
+\src{server.cpp}{102}{112}
+
+\begin{description}
+  \item[108] Read one line, blocking. This is where a client thread spends
+    nearly all its life, asleep in the kernel and using no CPU.
+  \item[109] Hand the line to \fn{handleCommand}. A \code{false} return
+    (\code{QUIT}) ends the loop.
+  \item[111] However the loop ended, remove the user from the online list.
+\end{description}
+
+\begin{ideabox}[every way out ends in \texttt{logoutUser()}]
+  The loop ends when the client sends \code{QUIT}; when it closes the
+  connection normally; when its process is killed (even with
+  \code{kill -9}, because the kernel closes its socket); when the network
+  fails; when its sends time out and the server shuts its socket down; or
+  when the server is shutting down. In every case \fn{recvLine} returns
+  \code{false} or \fn{handleCommand} returns \code{false}, and line 111
+  runs. A user can never be left ``online'' after their client is gone.
+\end{ideabox}
+
+\subsection{Steps 3 and 4: clean-up}
+
+\src{server.cpp}{113}{127}
+
+\begin{description}
+  \item[118--121] Remove this connection from the shutdown list, under
+    \code{connMutex}.
+  \item[122] \code{conn.reset()} drops this thread's reference. If it was
+    the last one, the \code{Connection} is destroyed right here and its
+    socket is closed. If another thread is in the middle of sending to
+    this client, \emph{that} thread's reference keeps the socket open a
+    moment longer, and it is closed when that thread finishes.
+  \item[125--126] As its very last action, the thread puts its own id on
+    the finished list, so the main thread knows it can be joined. When the
+    function returns, the \code{lock_guard} releases \code{finishedMutex}
+    and the thread ends.
+\end{description}
+
+\begin{warnbox}[notice what this function does \emph{not} do]
+  It never calls \fn{close} directly: \texttt{\textasciitilde Connection()}
+  does that, at the right moment. Closing here while another thread might
+  still be sending would reopen the fd-reuse race of
+  Section~\ref{sec:race-fd}.
+\end{warnbox}
+
+% ---------------------------------------------------------------------
+\section{\texttt{startClientThread()}: per-thread signal masks}
+\label{sec:startthread}
+
+\src{server.cpp}{129}{150}
+
+\begin{description}
+  \item[141--144] Build a signal set containing \code{SIGINT} and
+    \code{SIGTERM}.
+  \item[146] Block them in the \emph{main} thread, saving its old mask.
+  \item[147] Create the thread. A new thread starts with a copy of its
+    creator's signal mask, so the client thread has both signals blocked
+    for its whole life. \code{std::thread t(clientThread, conn)} copies
+    \code{conn} into the new thread, adding one to the reference count.
+  \item[148] Restore the main thread's mask, unblocking the signals again.
+  \item[149] Return the \code{std::thread} object (it is \emph{moved} out,
+    since threads cannot be copied).
+\end{description}
+
+\begin{osbox}[directing a process-wide signal to one thread]
+  When you press Ctrl+C, the kernel sends \code{SIGINT} to the
+  \emph{process}, and delivers it to one thread that does not block it.
+  Since every client thread blocks it, that can only be the main thread.
+  The signal interrupts the main thread's \fn{select}, which returns $-1$
+  with \code{EINTR}; the loop then sees \code{stopRequested} and begins the
+  shutdown \emph{immediately}. Without the masks, the signal might land on
+  a client thread blocked in \fn{recv}; the handler would still set the
+  flag, but the main thread would only notice it at the next 1-second
+  timeout. If a signal arrives during the few instructions while main
+  has it blocked (between lines 146 and 148), the kernel keeps it
+  \emph{pending} and delivers it the moment line 148 unblocks it, so
+  nothing is ever lost.
+\end{osbox}
+
+% ---------------------------------------------------------------------
+\section{\texttt{reapFinishedThreads()}: joining finished threads}
+\label{sec:reap}
+
+\src{server.cpp}{152}{173}
+
+\begin{description}
+  \item[162--166] Take the whole finished list in one step:
+    \code{swap} exchanges the contents of the two vectors, leaving the
+    shared one empty. The lock is held for just that instant.
+  \item[167--172] For each finished id, find its \code{std::thread} in the
+    main thread's map, \code{join()} it, and erase it.
+  \item[170] The join returns almost instantly, because the thread put its
+    id on the list as its very last action; at most it is just returning.
+\end{description}
+
+\begin{osbox}[zombie threads and \texttt{waitpid()}]
+  A thread that has finished but has not been joined is like a zombie
+  process: it has stopped running, but its stack (8\,MB of address space)
+  and kernel bookkeeping are still held, because someone might still want
+  to \code{join()} it. Joining is the thread version of \fn{waitpid}. An
+  earlier version only joined client threads at shutdown, so a server that
+  ran for days, with clients coming and going, would accumulate one zombie
+  per connection ever made. Now the main loop reaps them within a second.
+  In testing, after 21 connect/quit cycles the server process was back to
+  exactly 1 + (number of connected clients) threads.
+\end{osbox}
+
+Why not simply \code{detach()} the client threads? Then nobody could wait
+for them, and at shutdown \code{main} could return (destroying the global
+maps and mutexes) while a detached thread was still using them. Keeping
+them joinable lets shutdown wait for every thread to finish cleanly.
+
+% ---------------------------------------------------------------------
+\section{\texttt{main()}}
+
+\subsection{Installing the signal handlers}
+
+\src{server.cpp}{175}{184}
+
+\begin{description}
+  \item[178] \texttt{struct sigaction sa\{\}} creates a zero-initialized
+    settings structure. (The \code{struct} keyword is needed because a
+    function called \fn{sigaction} also exists.)
+  \item[179] Our handler.
+  \item[180] \code{sa_mask}: extra signals to block \emph{while the handler
+    runs}. None needed.
+  \item[181] No flags; in particular no \code{SA_RESTART}, so interrupted
+    blocking calls return \code{EINTR} instead of silently restarting.
+  \item[182--183] Use this handler for Ctrl+C and for \code{kill}.
+  \item[184] Ignore \code{SIGPIPE} entirely (Section~\ref{sec:signals}).
+\end{description}
+
+\subsection{Loading the data}
+
+\src{server.cpp}{186}{190}
+
+This happens \emph{before} any client thread exists, which is why
+\code{validUsers} never needs a lock afterwards. The paths are relative:
+the server must be started from the project folder.
+
+\subsection{Creating the listening socket}
+
+\src{server.cpp}{192}{210}
+
+\begin{description}
+  \item[193] \code{socket(AF_INET, SOCK_STREAM, 0)}: an IPv4 TCP socket.
+    The return value is a new file descriptor, or $-1$ on error.
+    \fn{perror} prints the error message for the current \code{errno}.
+  \item[198--199] \code{SO_REUSEADDR}: after a server exits, the kernel
+    keeps its old connections in the \code{TIME_WAIT} state for about a
+    minute (to catch stray late packets). Without this option, restarting
+    the server during that minute fails with ``Address already in use''.
+  \item[201--204] Fill in the address to listen on. \texttt{sockaddr\_in\{\}}
+    zero-fills it. \code{INADDR_ANY} means ``every network interface of
+    this machine'' (Wi-Fi, Ethernet and loopback), so clients on other
+    laptops and on the same machine can all connect. \code{htonl} and
+    \code{htons} convert to network byte order (Section~\ref{sec:ipc}).
+  \item[206] \fn{bind} attaches the socket to port 5555. It fails if
+    another process (perhaps another group's server) already uses the port.
+    The cast to \code{sockaddr*} is how the C socket API accepts different
+    address types through one function.
+  \item[207] \fn{listen} turns it into a listening socket. From now on the
+    kernel completes incoming TCP handshakes by itself and queues up to 16
+    finished connections for \fn{accept}.
+\end{description}
+
+\subsection{The main loop: \texttt{select()}}
+
+\src{server.cpp}{212}{231}
+
+\begin{description}
+  \item[213] All running client threads, by id. Only the main thread ever
+    touches this map, so it needs no lock.
+  \item[214] Whether to keep watching the keyboard (stdin).
+  \item[217] Loop until a stop is requested.
+  \item[218] Reap first, \emph{before} \fn{select}, so it also runs on
+    the iterations where \fn{select} times out. (On a quiet server, every
+    iteration is a timeout.)
+  \item[221--224] Build the set of fds to watch: the listening socket
+    always, the keyboard while it is open. \fn{select} overwrites this set,
+    so it is rebuilt every time round.
+  \item[226--228] Wait at most 1 second.
+  \item[230] \fn{select} blocks until the listening socket has a
+    connection waiting, or the keyboard has a line, or 1 second passes, or
+    a signal arrives. The first argument is the highest fd plus one (the
+    listening socket's fd is always higher than \code{STDIN_FILENO}, which
+    is 0).
+  \item[231] \code{0} = timeout, \code{-1} = interrupted (Ctrl+C). Either
+    way, go back to the top: the \code{while} condition re-checks
+    \code{stopRequested}.
+\end{description}
+
+\subsection{(a) The server keyboard}
+
+\src{server.cpp}{233}{246}
+
+\begin{itemize}
+  \item \fn{select} said stdin is readable, so \code{getline} will not
+    block.
+  \item If \code{getline} fails, stdin was closed (for example, the server
+    was started with input from \file{/dev/null}); stop watching it, or
+    \fn{select} would report it ``readable'' forever.
+  \item \code{quit} sets the same flag as Ctrl+C: one shutdown path for
+    both.
+  \item \code{users} prints who is online, handy during the demo.
+\end{itemize}
+
+\subsection{(b) Accepting a new client}
+
+\src{server.cpp}{248}{267}
+
+\begin{description}
+  \item[252] \fn{accept} returns a \emph{new} socket for this one client.
+    It does not block, because \fn{select} said a connection is waiting.
+    It also fills in the client's address.
+  \item[253] If it failed (the client gave up in the meantime), ignore it.
+  \item[255] \code{inet_ntoa} converts the address to text like
+    \code{"192.168.1.23"}. (It returns a pointer to a shared static
+    buffer, so it is not thread-safe, but only the main thread calls it.)
+  \item[256] Wrap the fd in a \code{Connection}; its constructor sets the
+    2-second send timeout.
+  \item[257--262] Register the connection \emph{before} starting its
+    thread. If a shutdown began right now, it would still find and notify
+    this client.
+  \item[263--265] Start the thread with the stop signals blocked, and store
+    it in the map under its id. \code{std::move} is needed because a
+    \code{std::thread} represents a unique running thread and cannot be
+    copied, only moved.
+\end{description}
+
+\subsection{The graceful shutdown}
+
+\src{server.cpp}{269}{295}
+
+\begin{description}
+  \item[271] Close the listening socket: no new clients.
+  \item[276--280] Copy the list of open connections under
+    \code{connMutex}, then release it.
+  \item[281--287] For each connection: send \code{SHUTDOWN Server shutting
+    down...}, the broadcast required by the specification. Then
+    \code{shutdown(fd, SHUT_RDWR)}: this wakes the client's thread from its
+    blocked \fn{recv}; that thread logs the user out, removes the
+    connection and finishes. The client program, on receiving
+    \code{SHUTDOWN}, prints the message and exits.
+  \item[288] Drop our references, so the sockets close as their threads
+    finish.
+  \item[290--292] Wait for \emph{every} client thread to finish. Only
+    after this is it safe to return from \code{main}, because returning
+    destroys the global objects the threads use.
+\end{description}
+
+\begin{warnbox}[why copy the list instead of sending under \texttt{connMutex}?]
+  Two reasons. A send to a stuck client can take up to the 2-second
+  timeout, and holding \code{connMutex} that long would block every client
+  thread trying to finish (they need \code{connMutex} to remove
+  themselves). And the main thread must not hold \code{connMutex} when it
+  reaches the \code{join()} loop, or it would wait for threads that are
+  waiting for it: a deadlock.
+\end{warnbox}
+
+\begin{tipbox}[demonstrating shutdown]
+  With 5 clients connected, press Ctrl+C in the server window. Every client
+  prints ``Server shutting down\ldots'' and ``Disconnected.'' and exits;
+  the server prints one ``disconnected'' line per user and then ``Bye!''.
+  Measured with the real programs: the server exits about 0.05\,s after
+  \code{SIGINT}. Then start the server again: the history is still there.
+\end{tipbox}
+
+% ---------------------------------------------------------------------
+\section{Design discussion: threads versus a \texttt{select()} event loop}
+\label{sec:eventloop}
+
+An examiner may ask why we did not handle all clients with \fn{select} in
+one thread. Here is what that design would look like:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+// Sketch only - not our code.
+set every client socket to non-blocking (fcntl(fd, F_SETFL, O_NONBLOCK));
+while (!stopRequested) {
+    FD_SET the listening socket, the keyboard, and EVERY client socket;
+    select(maxFd + 1, &readSet, &writeSet, nullptr, &timeout);
+    if listening socket readable:  accept(), add to the client list
+    for each readable client:      recv() what is available into ITS buffer;
+                                   for each complete line: handle the command
+    for each writable client:      send() as much of ITS output queue as fits
+}
+\end{lstlisting}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lXX}
+\toprule
+ & \textbf{Our design (thread per client)} & \textbf{Single-thread event loop} \\ \midrule
+Concurrency & Real threads, kernel-scheduled & One thread; clients take turns \\
+Code style & Straight-line: read, handle, reply & State machine; per-client input and output buffers \\
+Synchronization & Mutexes needed (Chapter~\ref{ch:concurrency}) & None needed (one thread) \\
+Slow client & Bounded by the send timeout & Its output queue grows; must be capped \\
+Scale & Dozens to hundreds of clients & Thousands (with \fn{epoll}) \\
+OS concepts shown & Threads, mutexes, deadlock avoidance, signals in threads & I/O multiplexing, non-blocking I/O \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+For this project the thread-per-client design is the better fit: the
+specification says ``server is obviously multi-threaded'' and wants
+threads and synchronization demonstrated, and the code stays readable.
+\fn{select} is still used where it is the right tool: the one place
+where a single thread has to wait for several inputs at once.

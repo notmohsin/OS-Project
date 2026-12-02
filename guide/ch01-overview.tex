@@ -1,0 +1,310 @@
+% =====================================================================
+\chapter{The Big Picture}
+\label{ch:overview}
+% =====================================================================
+
+This guide explains the whole project: what it does, how every file and
+function works line by line, and above all \emph{which Operating System
+concepts it demonstrates and why each design decision was made}. After
+reading it, any member of the group should be able to explain any part of
+the code, answer the examiner's questions about threads and
+synchronization, and change the code on the spot.
+
+\section{How to read this guide}
+
+\begin{itemize}
+  \item Chapter~\ref{ch:concepts} is the \textbf{OS theory} behind the
+    project, organised exactly like the ``OS Concepts to Use'' table in the
+    project specification. Read it first: the later chapters refer back
+    to it.
+  \item Chapter~\ref{ch:protocol} defines the \textbf{protocol}, i.e.\ the
+    exact lines the client and server exchange.
+  \item Chapters~\ref{ch:common}--\ref{ch:client} walk through the
+    \textbf{source code, file by file and line by line}. Every listing is
+    pulled straight from the real file, so the line numbers in the margin
+    are the real line numbers.
+  \item Chapter~\ref{ch:concurrency} is the \textbf{concurrency design}:
+    every shared variable, every lock, the lock order, a proof that the
+    server cannot deadlock, and case studies of every race condition we
+    had to prevent.
+  \item Chapter~\ref{ch:traces} traces each scenario (login, message,
+    offline message, shutdown, crash) \textbf{step by step through the
+    code}.
+  \item Chapter~\ref{ch:testing} explains the \textbf{tests}, and
+    Chapters~\ref{ch:reference}--\ref{ch:questions} are reference material:
+    system calls, C++ features, practice modifications (all tested) and
+    likely examiner questions.
+\end{itemize}
+
+Four kinds of boxes appear throughout:
+
+\begin{osbox}[name of the concept]
+  Links a piece of code to a concept from the OS course.
+\end{osbox}
+\begin{ideabox}
+  The one thing to remember about a piece of code.
+\end{ideabox}
+\begin{warnbox}
+  A mistake that is easy to make, and what goes wrong if you make it.
+\end{warnbox}
+\begin{tipbox}
+  Something worth showing or saying during the live demo.
+\end{tipbox}
+
+% ---------------------------------------------------------------------
+\section{What the system does}
+
+There are \textbf{two programs}:
+
+\begin{description}
+  \item[\file{server}] One copy runs. It owns all the data: the list of
+    valid users (\file{users.txt}), every message ever sent
+    (\file{messages.txt}), and the list of who is online right now.
+  \item[\file{client}] One copy per user. It is just a keyboard and a
+    screen. It stores nothing; all history lives on the server.
+\end{description}
+
+They talk over a \textbf{TCP socket} on port \textbf{5555} using a small
+\textbf{text protocol}: every message is one line, and its first word says
+what it is (for example \code{SEND bob hi there}). Clients never talk to
+each other directly; every message is routed through the server.
+
+Table~\ref{tab:requirements} maps every requirement in the project
+specification to the code that implements it.
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.42\linewidth}>{\raggedright\arraybackslash}p{0.52\linewidth}}
+\caption{Every requirement of the specification, and where it is implemented.}\label{tab:requirements}\\
+\toprule
+\textbf{Requirement (from the specification)} & \textbf{Where and how} \\ \midrule
+\endfirsthead
+\toprule
+\textbf{Requirement} & \textbf{Where and how} \\ \midrule
+\endhead
+Server handles at least 5 concurrent clients & One thread per client (\fn{clientThread}, \file{server.cpp}). The demo script in \file{USAGE.md} uses 6 clients; \file{tests.cpp} runs 5--200 concurrent threads. \\
+Maintains user sessions & One \code{Connection} object per socket (\file{commands.h}); the \code{onlineUsers} map (\file{commands.cpp}). \\
+Message storage, retrieval, deletion in a server-side database (flat file allowed) & \file{storage.cpp}: \file{messages.txt}, one message per line. \\
+List of valid users, file based & \file{users.txt}, loaded by \fn{initStorage}. \\
+Cleanup and client notification during shutdown & Server sends \code{SHUTDOWN} to every client, then joins every thread (end of \code{main} in \file{server.cpp}). \\
+Client: standalone process with a CLI & \file{client.cpp}, \code{main}. \\
+\code{connect <server IP> <user name>} & Phase 1 of the client \code{main}; \fn{connectAndLogin}. \\
+Server authenticates and registers the user; client exits if the name is invalid & \fn{handleLogin} replies \code{ERR}; the client calls \code{exit(1)}. \\
+Unread messages displayed at login & \fn{takeUnreadMessages}, called inside \fn{handleLogin}. \\
+Server keeps a list of online users & \code{onlineUsers} (\code{std::map}). \\
+No duplicate sessions & Check-and-insert under \code{onlineMutex} in \fn{handleLogin}. \\
+\code{sendmessage <user> <message>}, error for an invalid user & \code{SEND} branch of \fn{handleCommand}. \\
+\code{Message from <sender>: <text>} in real time & Client \fn{receiverThread}, \code{MSG} branch. \\
+Offline user receives the message at next login & Message saved with \code{unread=1}; delivered by \fn{handleLogin}. \\
+\code{getmessages <user>} & \code{GET} branch; \fn{getConversation}. \\
+\code{deletemessages <user>} & \code{DELETE} branch; \fn{deleteConversation}. \\
+\code{getuserlist} & \code{LIST} branch; \fn{getOnlineUsers}. \\
+Server shutdown broadcasts ``Server shutting down\ldots'' & Ctrl+C / \code{quit} / \code{kill}; end of server \code{main}. \\
+Clients display it and terminate gracefully & Client \fn{receiverThread}, \code{SHUTDOWN} branch. \\
+\code{shutdown} command; server removes the user & Client \code{main}; server \fn{logoutUser}. \\
+Only the server stores messages & The client has no file I/O at all. \\
+Server console shows events (``user x connected'') & \fn{logEvent}. \\
+Server multi-threaded; client also threaded & Server: one thread per client. Client: main thread + receiver thread. \\
+Unambiguous protocol & Chapter~\ref{ch:protocol}; \file{common.h}. \\
+Separate files for networking, threading, database, command handling & \file{common.h}, \file{server.cpp}, \file{storage.cpp}, \file{commands.cpp}. \\
+Unit tests & \file{tests.cpp}, 55 checks, \code{make test}. \\
+\bottomrule
+\end{longtable}
+\end{center}
+
+% ---------------------------------------------------------------------
+\section{Architecture}
+
+Figure~\ref{fig:architecture} shows the processes, their threads, the
+shared data inside the server, and the files on disk.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=6mm and 8mm]
+  % ---- clients ----
+  \node[thr] (c1m) {main thread\\[-1pt]\scriptsize reads keyboard, sends\\[-2pt]\scriptsize SEND/GET/DELETE/LIST/QUIT};
+  \node[thr2, below=4mm of c1m] (c1r) {receiver thread\\[-1pt]\scriptsize prints MSG/OK/INFO/ERR\\[-2pt]\scriptsize exits on SHUTDOWN};
+  \node[proc, fit=(c1m)(c1r), inner sep=6pt, label={[font=\small\bfseries]above:client process (alice)}] (c1) {};
+
+  \node[thr, below=16mm of c1r] (c2m) {main thread};
+  \node[thr2, below=3mm of c2m] (c2r) {receiver thread};
+  \node[proc, fit=(c2m)(c2r), inner sep=6pt, label={[font=\small\bfseries]above:client process (bob)}] (c2) {};
+
+  % ---- server ----
+  \node[thr, right=34mm of c1m, minimum width=4.6cm] (sm) {\textbf{main thread}\\[-1pt]\scriptsize select() on listen socket + keyboard\\[-2pt]\scriptsize accept() $\rightarrow$ start a client thread\\[-2pt]\scriptsize join finished threads; Ctrl+C $\rightarrow$ shutdown};
+  \node[thr2, below=5mm of sm, minimum width=4.6cm] (st1) {client thread (alice)\\[-1pt]\scriptsize handleLogin / handleCommand};
+  \node[thr2, below=2mm of st1, minimum width=4.6cm] (st2) {client thread (bob)};
+  \node[font=\scriptsize, below=0mm of st2] (dots) {\ldots one per client \ldots};
+  \node[data, below=5mm of dots, xshift=-15mm] (online) {onlineUsers\\[-1pt]\scriptsize name $\rightarrow$ Connection\\[-1pt]\scriptsize\ttfamily [onlineMutex]};
+  \node[data, below=5mm of dots, xshift=16mm] (msgs) {messages vector\\[-1pt]\scriptsize all messages\\[-1pt]\scriptsize\ttfamily [storageMutex]};
+  \node[proc, fit=(sm)(st1)(st2)(online)(msgs), inner sep=7pt, label={[font=\small\bfseries]above:server process}] (srv) {};
+
+  \node[disk, below=9mm of msgs, xshift=-14mm] (ufile) {users.txt};
+  \node[disk, right=6mm of ufile] (mfile) {messages.txt};
+
+  % ---- arrows ----
+  \draw[darr, osblue] (c1.east) -- node[lbl, above=1pt] {TCP\\port 5555} (st1.west);
+  \draw[darr, osblue] (c2.east) -- node[lbl] {TCP} (st2.west);
+  \draw[arr, black!60] (dots.south) -- (online.north);
+  \draw[arr, black!60] (dots.south) -- (msgs.north);
+  \draw[arr, black!60] (msgs.south) -- (mfile.north);
+  \draw[arr, black!60] (ufile.north) -- ++(0,4mm) -| ($(online.south)+(-3mm,0)$);
+\end{tikzpicture}
+\caption{Processes, threads and data. Blue boxes are processes; light boxes are threads;
+green boxes are shared data, each guarded by the mutex shown in brackets.}
+\label{fig:architecture}
+\end{figure}
+
+\paragraph{Threads.}
+\begin{itemize}
+  \item \textbf{Server:} 1 main thread plus 1 thread per connected client.
+    With 5 clients that is 6 threads. The main thread only accepts new
+    connections, reaps finished client threads and watches for shutdown.
+    Each client thread reads that client's commands and answers them.
+  \item \textbf{Client:} 2 threads. The main thread waits for the
+    keyboard; the receiver thread waits for the network. Without the
+    second thread, a message from a friend could not appear while you are
+    sitting at the prompt.
+\end{itemize}
+
+\paragraph{Data.}
+\begin{itemize}
+  \item \file{users.txt} is read once at start-up.
+  \item \file{messages.txt} is loaded into memory at start-up. New
+    messages are \emph{appended}; deleting or marking messages as read
+    rewrites the file safely.
+  \item The list of online users exists only in memory.
+\end{itemize}
+
+\paragraph{Synchronization.} All client threads share the online list, the
+message list and the sockets, so each of these is protected by a
+\textbf{mutex}, and the mutexes are always locked in one fixed order so the
+server can never deadlock (Chapter~\ref{ch:concurrency}).
+
+% ---------------------------------------------------------------------
+\section{Files and what each one is responsible for}
+
+The specification asks for ``clearly separated files for networking,
+threading, database, and command handling''. Each file has exactly one of
+those jobs:
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\ttfamily}l l X}
+\toprule
+\textrm{\textbf{File}} & \textbf{Rubric area} & \textbf{Contents} \\ \midrule
+common.h & Networking & Port number, protocol description, \fn{sendLine}/\fn{recvLine}, string helpers. Used by \emph{both} programs. \\
+server.cpp & Threading + signals & Listening socket, the \fn{select} loop, one thread per client, thread reaping, signal handling, graceful shutdown. \\
+commands.h/.cpp & Command handling & \code{Connection}, LOGIN / SEND / GET / DELETE / LIST / QUIT, the online-users list. \\
+storage.h/.cpp & Database & \file{users.txt} and \file{messages.txt} flat-file storage. \\
+client.cpp & Client & Command-line loop and the receiver thread. \\
+tests.cpp & Unit tests & 55 checks in 7 groups. \\
+users.txt & Configuration & Who is allowed to log in. \\
+Makefile & Build & \code{make}, \code{make test}, \code{make guide}, \code{make clean}. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ---------------------------------------------------------------------
+\section{Who calls what}
+
+Figure~\ref{fig:callgraph} shows which function calls which. The arrows
+always go downwards: \file{server.cpp} uses \file{commands.cpp}, which uses
+\file{storage.cpp}, and everything uses \file{common.h}. Nothing calls back
+up. That layering keeps each file easy to understand on its own, and it is
+also why the locks can be taken in one fixed order (each layer owns its
+own locks).
+
+\begin{figure}[ht]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  every node/.style={font=\small\ttfamily, align=center},
+  box/.style={draw=black!50, rounded corners=2pt, inner sep=3pt, fill=white},
+  layer/.style={draw=none, fill=#1, rounded corners=4pt, inner sep=5pt},
+  node distance=4mm and 4mm]
+  % server layer
+  \node[box] (main) {main};
+  \node[box, right=of main] (ct) {clientThread};
+  \node[box, right=of ct] (sct) {startClientThread};
+  \node[box, right=of sct] (reap) {reapFinishedThreads};
+  \node[box, right=of reap] (sig) {onSignal};
+  % commands layer
+  \node[box, below=11mm of main, xshift=6mm] (login) {handleLogin};
+  \node[box, right=of login] (cmd) {handleCommand};
+  \node[box, right=of cmd] (logout) {logoutUser};
+  \node[box, right=of logout] (gou) {getOnlineUsers};
+  \node[box, below=4mm of login] (send) {sendTo};
+  \node[box, right=of send] (swl) {sendWhileLocked};
+  \node[box, right=of swl] (log) {logEvent};
+  \node[box, right=of log] (conn) {Connection()};
+  % storage layer
+  \node[box, below=11mm of send, xshift=-6mm] (init) {initStorage};
+  \node[box, right=of init] (valid) {isValidUser};
+  \node[box, right=of valid] (save) {saveMessage};
+  \node[box, right=of save] (conv) {getConversation};
+  \node[box, below=4mm of init, xshift=10mm] (del) {deleteConversation};
+  \node[box, right=of del] (take) {takeUnreadMessages};
+  \node[box, right=of take] (disk) {appendToDisk /\\writeAllToDisk};
+  % common layer
+  \node[box, below=11mm of del, xshift=-4mm] (sl) {sendLine};
+  \node[box, right=of sl] (rl) {recvLine};
+  \node[box, right=of rl] (sfw) {splitFirstWord};
+  \node[box, right=of sfw] (trim) {trim};
+  \begin{scope}[on background layer]
+    \node[layer=thread1, fit=(main)(sig), label={[font=\scriptsize\rmfamily\bfseries]left:server.cpp}] (L1) {};
+    \node[layer=thread2, fit=(login)(gou)(send)(conn), label={[font=\scriptsize\rmfamily\bfseries]left:commands.cpp}] (L2) {};
+    \node[layer=shared, fit=(init)(conv)(del)(disk), label={[font=\scriptsize\rmfamily\bfseries]left:storage.cpp}] (L3) {};
+    \node[layer=black!6, fit=(sl)(trim), label={[font=\scriptsize\rmfamily\bfseries]left:common.h}] (L4) {};
+  \end{scope}
+  \foreach \a/\b in {L1/L2, L2/L3, L3/L4} {
+    \draw[-{Stealth[length=3mm]}, line width=1.6pt, black!45]
+      ($(\a.south -| L1.east)+(6mm,0)$) -- node[right, font=\scriptsize\rmfamily, text=black!70] {calls} ($(\b.north -| L1.east)+(6mm,0)$);
+  }
+\end{tikzpicture}}
+\caption{Call layers. Functions in each layer only call functions in the layers below it
+(and \file{common.h} is used by every layer, and by the client).}
+\label{fig:callgraph}
+\end{figure}
+
+In words:
+{\raggedright
+\begin{itemize}
+  \item Server \code{main} $\rightarrow$ \fn{initStorage}, \fn{reapFinishedThreads},
+    \fn{select}, \fn{accept}, \fn{startClientThread}, and at shutdown \fn{sendTo} and \fn{join}.
+  \item \fn{clientThread} $\rightarrow$ \fn{recvLine}, \fn{handleLogin}, \fn{handleCommand}, \fn{logoutUser}.
+  \item \fn{handleLogin} $\rightarrow$ \fn{isValidUser}, \fn{takeUnreadMessages}, \fn{sendWhileLocked}, \fn{logEvent}.
+  \item \fn{handleCommand} $\rightarrow$ \fn{saveMessage}, \fn{getConversation}, \fn{deleteConversation}, \fn{getOnlineUsers}, \fn{sendTo}.
+  \item Client \code{main} $\rightarrow$ \fn{connectAndLogin}, \fn{sendLine}; \fn{receiverThread} $\rightarrow$ \fn{recvLine}, \fn{printLine}.
+\end{itemize}
+\par}
+
+% ---------------------------------------------------------------------
+\section{Design goals}
+
+The code is deliberately small and plain so that every member can explain
+any part of it:
+
+\begin{itemize}
+  \item About 700 lines of program code plus about 270 lines of tests
+    (not counting comments and blank lines). About a third of all lines
+    are comments.
+  \item Only basic C++: \code{string}, \code{vector}, \code{map},
+    \code{thread}, \code{mutex}, \code{shared_ptr}. The OS calls
+    (\fn{socket}, \fn{select}, \fn{send}, \fn{sigaction}, \ldots) are
+    used directly, so the OS concepts are visible rather than hidden
+    inside a library.
+  \item No external libraries. Storage is plain text files you can
+    inspect with \code{cat}.
+  \item Every command is one branch of one \code{if}/\code{else if} chain,
+    so a new command always goes in a predictable place.
+\end{itemize}
+
+\begin{ideabox}[the design in one sentence]
+  One thread per client, blocking I/O on each client socket, \code{select()}
+  only for the server's own two inputs (new connections and the keyboard),
+  a mutex for each shared structure taken in a fixed order, and a text
+  file as the database.
+\end{ideabox}

@@ -1,0 +1,242 @@
+% =====================================================================
+\chapter{Testing Strategy and Unit Tests}
+\label{ch:testing}
+% =====================================================================
+
+The design document must include a ``testing strategy and unit tests'',
+and the demo includes ``Run test cases''. This chapter explains how the
+project is tested, walks through \file{tests.cpp}, and shows the evidence
+that the tests actually detect the bugs they are meant to detect.
+
+\section{Strategy: three levels}
+
+\begin{enumerate}
+  \item \textbf{Unit tests} (\code{make test}, 55 checks, under a second).
+    Pure functions (string helpers, the file format), the storage layer,
+    and the command handlers, without any network.
+  \item \textbf{Concurrency tests} (part of \code{make test}). Real threads
+    hammering the shared data at the same time: 500 simultaneous saves,
+    5 simultaneous logins as one user, a stuck client, and 200 logins racing
+    with sends.
+  \item \textbf{End-to-end tests} with the real \file{server} and
+    \file{client} programs: the demo script in \file{USAGE.md} (6 clients,
+    every command, shutdown, restart, persistence), plus scripted runs
+    described in Section~\ref{sec:e2e}.
+\end{enumerate}
+
+\begin{ideabox}[testing the server without a network: \texttt{socketpair()}]
+  \fn{socketpair} creates two sockets already connected to each other,
+  inside one process. The tests give one end to \fn{handleLogin} and
+  \fn{handleCommand}, exactly as if it were a client's socket, and read the
+  server's replies from the other end. The real command code runs
+  unchanged, but no server process, port, or firewall is involved, so the
+  tests are fast and always repeatable. (\fn{socketpair} uses
+  \code{AF_UNIX}, local IPC, instead of TCP; our code only uses
+  \fn{send}/\fn{recv}, which behave the same for both.)
+\end{ideabox}
+
+No test framework is used, so there is nothing to install: a tiny
+\fn{check} function prints \texttt{PASS} or \texttt{FAIL} for each
+condition, and \code{main} returns 1 if anything failed (so
+\code{make test} reports an error).
+
+\section{Test infrastructure}
+
+\src{tests.cpp}{1}{26}
+
+The tests use their own files, \file{test_users.txt} and
+\file{test_messages.txt}, so they never touch the real data; they can even
+run while the real server is running.
+
+\src{tests.cpp}{28}{66}
+
+\begin{itemize}
+  \item \fn{check} counts and prints results.
+  \item \fn{contains} is used where the exact reply text does not matter.
+  \item \fn{resetStorage} writes a fresh users file, deletes the messages
+    file, and calls \fn{initStorage}, so each test group starts from a
+    known state.
+\end{itemize}
+
+\src{tests.cpp}{68}{101}
+
+\begin{description}
+  \item[73--76] A \code{FakeClient} is a \code{Connection} (the server's
+    end) plus the raw fd of the other end.
+  \item[80] \fn{socketpair} fills \code{fds[0]} and \code{fds[1]}.
+  \item[82--83] \code{SO_RCVTIMEO} on the reading end: if a reply that
+    should arrive never comes, \fn{recv} gives up after 1 second instead of
+    hanging the whole test run; \fn{readReply} then returns
+    \code{"<no reply>"} and the check fails.
+  \item[84] The server's end becomes a real \code{Connection}, with the
+    send timeout the test asks for. Its destructor closes it, so the tests
+    only ever close the client end themselves (closing an fd twice could
+    close a different, reused fd).
+  \item[90--95] \fn{runQuietly} temporarily redirects \code{std::cout}
+    into a string, hiding hundreds of ``[server] \ldots'' log lines from
+    the stress tests. It must only be used when no other thread is running
+    at the moment it swaps the buffer.
+\end{description}
+
+\section{The seven test groups}
+
+\subsection{[1] String helpers}
+
+\src{tests.cpp}{103}{119}
+
+Normal splitting, a single word, extra spaces (inner spaces of the text
+kept), and \fn{trim} on whitespace-only input.
+
+\subsection{[2] Message file format}
+
+\src{tests.cpp}{121}{135}
+
+A message whose text contains a \code{|} survives
+\fn{formatMessage}$\rightarrow$\fn{parseMessage} intact; a line without
+separators and a line with a bad flag are rejected.
+
+\subsection{[3] Storage and persistence}
+
+\src{tests.cpp}{137}{167}
+
+\begin{itemize}
+  \item valid and invalid users;
+  \item conversations are found in both directions;
+  \item unread messages are delivered \emph{once};
+  \item \textbf{persistence}: calling \fn{initStorage} again simulates a
+    server restart, and the messages and their read flags are still there;
+  \item deletion removes only that conversation, and is saved to disk.
+\end{itemize}
+
+\subsection{[4] Command handling}
+
+\src{tests.cpp}{169}{246}
+
+This is a scripted conversation between fake clients, checking every
+reply: successful login, duplicate login rejected, unknown user rejected,
+send to an offline user, offline message delivered at login, real-time
+delivery and its confirmation, the three ``invalid user'' errors,
+\code{LIST}, \code{GET} (the exact history lines), \code{DELETE},
+\code{QUIT}, the online list after logout, and an unknown command.
+
+\subsection{[5] Concurrency}
+
+\src{tests.cpp}{248}{284}
+
+\begin{itemize}
+  \item \textbf{5 threads $\times$ 100 saves at once} must give exactly 500
+    messages, in memory and on disk. Without \code{storageMutex}, the
+    vector would lose entries or the program would crash.
+  \item \textbf{5 threads log in as ``carol'' at the same moment}: exactly
+    one may succeed. This checks the atomic check-and-insert in
+    \fn{handleLogin} (Case~1 of Chapter~\ref{ch:concurrency}). The lambda
+    captures \code{i} by value, so each thread writes its own slot of
+    \code{successes}.
+\end{itemize}
+
+\subsection{[6] A client that stops reading}
+
+\src{tests.cpp}{286}{342}
+
+\begin{description}
+  \item[293--295] bob's server end gets a 1-second send timeout and a tiny
+    send buffer (\code{SO_SNDBUF}), and the test never reads bob's end: bob
+    behaves like a client paused with Ctrl+Z.
+  \item[311--314] A second thread makes alice send bob 100 messages of
+    1000 characters. bob's buffer fills after a few, and that thread
+    blocks in \fn{send}, holding bob's \code{writeMutex}.
+  \item[320--323] Meanwhile carol sends \code{LIST}; we time how long her
+    reply takes.
+  \item[330--331] Carol's reply must arrive within 0.25\,s. With the old
+    single global send lock, it would wait for the blocked send to bob
+    (about a second here, forever without the timeout).
+  \item[332] The flood must finish (the send to bob times out instead of
+    blocking forever).
+  \item[336--339] bob must have been disconnected: after the buffered data,
+    reading bob's end gives end-of-file (\fn{recv} returns 0).
+\end{description}
+
+\subsection{[7] Logins racing with messages}
+
+\src{tests.cpp}{344}{403}
+
+Each of 200 rounds starts two threads at the same moment: bob logging in,
+and alice sending bob a message. Whichever wins, bob must receive exactly
+three lines: \code{OK Welcome...} \emph{first} (Case~6), one \code{INFO}
+line, and the message, as an unread message or live, but never missing
+(Case~5). Each round uses a different text, so a message from an earlier
+round can never be mistaken for this one.
+
+\section{Running the tests}
+
+\begin{lstlisting}[style=plain]
+$ make test
+Running unit tests...
+
+[1] String helpers
+  PASS  splitFirstWord splits off the first word
+  ...
+[6] A client that stops reading (e.g. paused with Ctrl+Z)
+  PASS  other clients still get replies at once while bob is stuck
+  PASS  sending to a stuck client times out instead of blocking forever
+  PASS  the stuck client is disconnected by the server
+
+[7] Logins racing with messages
+  PASS  200 racing logins: the welcome line always comes first
+  PASS  200 racing logins: no message is lost or delayed
+
+55 passed, 0 failed
+\end{lstlisting}
+
+Lines starting with \texttt{[server]} in groups 3--5 are the normal log
+output of the command handlers being tested.
+
+\section{Do the tests really catch the bugs? (mutation testing)}
+
+A test that passes on correct code proves little unless it would
+\emph{fail} on wrong code. So each new concurrency test was checked by
+deliberately putting the old, buggy design back into a copy of the code
+(a ``mutant'') and running the tests:
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{5.6cm}X}
+\toprule
+\textbf{Mutant (old design restored)} & \textbf{Result} \\ \midrule
+One global send lock instead of per-client locks & FAIL: ``other clients still get replies at once'' (and the welcome-order check) \\
+SEND saves the message \emph{after} releasing \code{onlineMutex} (with a 2\,ms delay to widen the window) & FAIL: ``no message is lost or delayed'' \\
+No write lock held during login (with a 2\,ms delay) & FAIL: ``the welcome line always comes first'' and ``no message is lost'' \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Every mutant is caught; the real code passes all 55 checks.
+
+\section{End-to-end tests with the real programs}
+\label{sec:e2e}
+
+These were run with the real \file{server} and \file{client} binaries
+(scripted, and by hand following the demo script):
+
+\begin{itemize}
+  \item Live delivery, offline delivery across a server restart,
+    \code{getmessages}, unknown user rejected, \code{|} inside a message,
+    unknown command, ``Already connected'', shutdown broadcast.
+  \item \textbf{Stuck client}: a raw client logged in as bob and never read;
+    another client flooded bob with 3000 messages of 3\,KB. A third
+    client's \code{LIST} was answered in under a millisecond; bob was
+    disconnected; the other sends went through.
+  \item \textbf{Thread reaping}: the server's thread count (from
+    \file{/proc/<pid>/status}) went from 4 (main + 3 clients) up and down
+    through 21 connect/quit cycles and settled back at exactly 3.
+  \item \textbf{Shutdown}: \code{SIGINT} with clients connected: both
+    clients received \code{SHUTDOWN}, and the server exited 0.05\,s after
+    the signal.
+\end{itemize}
+
+\begin{tipbox}[talk to the server by hand]
+  \code{nc 127.0.0.1 5555}, then type protocol lines (\code{LOGIN alice},
+  \code{LIST}, \code{SEND bob hi}, \code{QUIT}). Useful for showing the
+  protocol, and for testing an error path quickly.
+\end{tipbox}

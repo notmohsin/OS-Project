@@ -20,3 +20,10 @@ guide/*.out
 guide/*.fls
 guide/*.fdb_latexmk
 guide/guide.pdf
+
+# LaTeX build files for the design document (design.pdf in the root is kept)
+design/*.aux
+design/*.log
+design/*.toc
+design/*.out
+design/design.pdf

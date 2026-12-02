@@ -1,0 +1,227 @@
+% =====================================================================
+\chapter{Examiner Questions and Known Limitations}
+\label{ch:questions}
+% =====================================================================
+
+\section{Likely questions, with answers}
+
+\newcommand{\qa}[2]{\begin{qbox}\textbf{Q: #1}\par\smallskip #2\end{qbox}}
+
+\subsection*{Processes and threads}
+
+\qa{How many threads does the server have?}{One main thread plus one per
+connected client: with 5 clients, 6. A client thread lives from
+\fn{accept} until its client disconnects, and is then joined by the main
+loop within a second.}
+
+\qa{Why does the client need two threads?}{It must wait for the keyboard
+(\code{getline}) and the network (\fn{recv}) at the same time, and both
+calls block. With one thread, an incoming message could not be shown while
+we wait for the user to type.}
+
+\qa{Why threads instead of \texttt{fork()}ing a process per client?}{The
+client handlers must share the online list and the message store. Threads
+share memory directly (protected by mutexes); separate processes would
+need shared memory or more IPC to share them. Threads are also cheaper to
+create.}
+
+\qa{What happens to a client thread when its client quits?}{\fn{recvLine}
+returns \code{false} (or \code{QUIT} returns \code{false}), the user is
+logged out, the thread removes its connection, adds its id to
+\code{finishedThreads} and returns. The main loop's
+\fn{reapFinishedThreads} then \code{join()}s it: the thread version of
+reaping a zombie process with \fn{waitpid}.}
+
+\qa{Why does the client use \texttt{\_exit()} and not \texttt{exit()}?}{The
+receiver thread ends the process while the main thread is blocked in
+\code{getline} holding \code{std::cin}'s lock. \code{exit()} flushes all
+streams, waits for that lock, and the client hung until Enter was pressed
+(we saw this). \code{_exit()} ends the process without library clean-up;
+the kernel still closes the socket and frees memory.}
+
+\subsection*{Synchronization}
+
+\qa{What shared data is there, and how is it protected?}{Messages
+(\code{storageMutex}), online users (\code{onlineMutex}), writes to each
+client socket (that client's \code{writeMutex}), the console
+(\code{logMutex}), the open-connections set (\code{connMutex}), the
+finished-threads list (\code{finishedMutex}); on the client, the screen
+(\code{printMutex}). Each is locked with \code{lock_guard}. The full table
+is in Chapter~\ref{ch:concurrency}.}
+
+\qa{How do you avoid deadlock?}{A fixed lock order: write lock
+$\rightarrow$ \code{onlineMutex} $\rightarrow$ \code{storageMutex}
+$\rightarrow$ \code{logMutex}; never two write locks at once;
+\code{connMutex} and \code{finishedMutex} always taken alone. That makes a
+circular wait, one of the four necessary conditions, impossible. We also
+never lock inside a signal handler and never \code{join()} while holding a
+lock.}
+
+\qa{What would happen without \texttt{onlineMutex}?}{Two threads could
+change the \code{std::map} at the same time (a login inserting while a
+logout erases), corrupting its internal tree and crashing the server; and
+two simultaneous logins as the same name could both succeed.}
+
+\qa{What would happen without the write locks?}{Two threads writing to the
+same client could interleave their bytes, so the client would receive
+garbled lines.}
+
+\qa{Why one write lock per client, not one global lock?}{With one global
+lock, a single client that stops reading blocks the thread sending to it
+\emph{while it holds the lock}, and then nobody gets any reply and the
+server cannot even shut down. A code review found exactly this. With one
+lock per client, only writes to that client wait.}
+
+\qa{What would happen without \texttt{storageMutex}?}{Concurrent
+\code{push_back}s can corrupt the vector or lose messages, and concurrent
+file writes could mix. The test with 500 concurrent saves checks it.}
+
+\qa{How do you prevent the same user logging in twice?}{In
+\fn{handleLogin}, the ``already online?'' check and the insert happen under
+the same \code{onlineMutex} lock, so only one of several simultaneous
+attempts can win. Tested with 5 threads.}
+
+\qa{Can a message be lost if the receiver logs in at the moment it is
+sent?}{No. SEND looks up the receiver \emph{and} saves the message under
+\code{onlineMutex}; login inserts the user \emph{and} collects unread
+messages under \code{onlineMutex}. One must come entirely first: either the
+message is saved as unread and collected at login, or the receiver is
+online and gets it live. Tested 200 times per run.}
+
+\qa{Why is the socket closed in a destructor instead of by the client
+thread?}{Because another thread may be about to send to it. If the socket
+were closed, a new client could be given the same fd number and receive the
+message. A \code{shared_ptr} keeps the socket open until the last user is
+done, like the kernel's reference count on open files.}
+
+\qa{Is \texttt{std::cout} thread-safe?}{Individual operations will not
+crash, but output from different threads can interleave within a line. So
+the server logs only through \fn{logEvent} (\code{logMutex}) and the client
+prints only through \code{printMutex}.}
+
+\subsection*{IPC and I/O}
+
+\qa{How do you know where one message ends?}{Every message is one line
+ending in \texttt{'\textbackslash n'}. TCP is a byte stream with no message
+boundaries, so \fn{recvLine} reads byte by byte up to the newline.}
+
+\qa{Why \texttt{select()}? Why the timeout?}{The main thread must wait for
+two things at once: new connections and the keyboard. \fn{select} waits on
+both. The 1-second timeout lets the loop re-check the stop flag and reap
+finished threads even when nothing happens.}
+
+\qa{Is your server non-blocking?}{Client sockets use blocking I/O, one
+thread each, which keeps command handling simple; \fn{select} multiplexes
+the main thread's inputs. Every blocking call is bounded: \fn{select} by its
+timeout, \fn{send} by \code{SO_SNDTIMEO}, \fn{recv} can be woken by
+\fn{shutdown}. A pure \fn{select} event loop is the alternative; Section~\ref{sec:eventloop}
+compares the two.}
+
+\qa{What happens if a client stops reading?}{Once its kernel buffers are
+full, \fn{send} to it blocks. Only writes to \emph{that} client wait
+(per-client locks), and after 2 seconds \fn{send} fails, the server shuts
+that socket down and logs the user out.}
+
+\qa{How does the server notice a client died?}{\fn{recv} returns 0 (closed)
+or $-1$ (error), so \fn{recvLine} returns \code{false} and the client thread
+cleans up. This works even for \code{kill -9}, because the kernel closes a
+dead process's sockets.}
+
+\qa{Why \texttt{shutdown()} and then let the destructor \texttt{close()}?}{\fn{shutdown}
+wakes a thread blocked in \fn{recv} on that socket and makes further sends
+fail immediately. \fn{close} from another thread would not reliably wake
+it, and would free the fd number while another thread might still use it.}
+
+\qa{What is \texttt{socketpair()} in the tests?}{Two sockets connected to
+each other inside one process. One end is passed to \fn{handleCommand} as a
+client socket, and the replies are read from the other end, so the real
+command code is tested without a network.}
+
+\subsection*{Signals and shutdown}
+
+\qa{How does shutdown work?}{Ctrl+C sends \code{SIGINT}. Client threads
+block it, so it reaches the main thread; the handler sets
+\code{stopRequested}; \fn{select} returns \code{EINTR}; the loop exits.
+Main sends \code{SHUTDOWN} to every connection and \fn{shutdown}s each
+socket, which wakes each client thread; then it joins all threads.}
+
+\qa{Why not do the shutdown work inside the signal handler?}{The handler
+can interrupt code that holds a mutex or is inside \code{malloc}. Locking or
+sending from it could deadlock or corrupt state. Only async-signal-safe
+actions are allowed, such as setting a \code{volatile sig_atomic_t} flag.}
+
+\qa{Why block \texttt{SIGINT} in client threads?}{A process-wide signal is
+delivered to any thread that does not block it. Blocking it in client
+threads forces delivery to the main thread, whose \fn{select} is then
+interrupted immediately. (Without it, the 1-second timeout would still
+catch the flag.)}
+
+\qa{Why ignore \texttt{SIGPIPE}?}{Writing to a socket whose peer has closed
+raises \code{SIGPIPE}, which kills the process by default; one vanished
+client would kill the server. We ignore it and pass \code{MSG_NOSIGNAL}.}
+
+\subsection*{Files and persistence}
+
+\qa{Why flat files and not SQLite?}{The specification allows either. Text
+files need no library, are easy to inspect with \code{cat}, and are easy to
+explain. The trade-off is that deleting or marking messages read rewrites
+the whole file.}
+
+\qa{What happens if the server crashes while saving?}{An append writes one
+line; at worst the last line is cut off, and the next start-up drops it and
+rewrites the file cleanly. A rewrite goes to \file{messages.txt.tmp} and
+then \fn{rename}s over the real file; \fn{rename} is atomic, so the old file
+stays complete.}
+
+\qa{Are messages safe if the server is killed?}{Yes. Each save hands the
+data to the kernel's page cache before returning, and the kernel writes it
+to disk even if our process dies. Only a power failure within a few seconds
+could lose it, because we do not call \fn{fsync}.}
+
+\qa{How are offline messages handled?}{Stored with \code{unread=1}. At login
+\fn{takeUnreadMessages} returns them and sets \code{unread=0} under one
+lock, so each is delivered exactly once.}
+
+% ---------------------------------------------------------------------
+\section{Known limitations}
+
+Each of these is a conscious trade-off for simplicity. State them openly if
+asked.
+
+\begin{enumerate}
+  \item \textbf{A client that cannot accept data for 2 seconds is
+    disconnected.} Normal pauses are fine (kernel buffers absorb hundreds
+    of kilobytes first), but a client paused for a long time under a flood
+    of messages will be dropped.
+  \item \textbf{\code{onlineMutex} is held during a short disk append} in
+    SEND and login, to make lookup-and-save atomic. Logins and
+    \code{getuserlist} wait for that write.
+  \item \textbf{Deleting or marking messages as read rewrites the whole
+    file}: $O(n)$. New messages are appended.
+  \item \textbf{All messages are kept in memory}, so the history is limited
+    by RAM.
+  \item \textbf{No \fn{fsync}}: a power cut can lose the last few seconds of
+    messages (a process crash cannot).
+  \item \textbf{Save errors are silent}: if the file cannot be written, the
+    data stays in memory only.
+  \item \textbf{Lines over 4096 characters} disconnect the sender.
+  \item \textbf{\file{users.txt} is read only at start-up}: adding a user
+    requires a restart.
+  \item \textbf{No passwords or encryption}: anyone who knows a valid
+    username can log in, and the traffic is plain text.
+  \item \textbf{One thread per client}: fine for dozens or hundreds of
+    clients, not for tens of thousands (Section~\ref{sec:eventloop}).
+  \item \textbf{\code{connect} accepts only numeric IPv4 addresses} (or
+    \code{localhost}).
+  \item \textbf{An incoming message can visually split a half-typed
+    command} on the client's screen; what was typed is still in the input
+    buffer.
+\end{enumerate}
+
+\begin{tipbox}[a good closing answer]
+  ``What would you improve with more time?'' --- ``Replace the flat file
+  with SQLite to avoid full rewrites; add \fn{fsync} for durability; move
+  to an \fn{epoll} event loop if we needed thousands of clients; and add
+  authentication. The synchronization design (lock order, per-client
+  locks, bounded blocking) would stay the same.''
+\end{tipbox}
