@@ -11,7 +11,7 @@ The server stores all messages in a text file, so history survives a server rest
 
 > **How to run it:** see **[USAGE.md](USAGE.md)**. It covers building, starting the server, every client command, running on several machines, the demo script and troubleshooting.
 >
-> **How the code works:** see **[guide.pdf](guide.pdf)** (LaTeX source in [guide/](guide/), rebuild with `make guide`). It explains the OS concepts the project demonstrates, walks through every function line by line, proves the locking is deadlock-free, traces each scenario step by step, and ends with practice modifications and likely examiner questions.
+> **The design:** see **[design.pdf](design.pdf)**, the design document. It covers the requirements, architecture, protocol, concurrency design (including why the server cannot deadlock), storage, design decisions and the testing strategy.
 
 ## Quick start
 
@@ -35,15 +35,15 @@ The code is deliberately small, so that every member of the group can explain an
 
 | File | Rubric area | What it does | Owner |
 |---|---|---|---|
-| `common.h` | Networking | Port, protocol description, `sendLine()` / `recvLine()`, string helpers | |
-| `server.cpp` | Threading + signals | Listening socket, `select()` loop, one thread per client, Ctrl+C shutdown | |
-| `commands.h/.cpp` | Command handling | LOGIN / SEND / GET / DELETE / LIST / QUIT, online-users list, `Connection` (one per client socket) | |
-| `storage.h/.cpp` | Database | `users.txt` + `messages.txt` flat-file storage | |
-| `client.cpp` | Client | CLI loop + receiver thread for real-time messages | |
-| `tests.cpp` | Unit tests | 55 checks: helpers, storage, commands, concurrency, stuck client, login races | |
+| `common.h` | Networking | Port, protocol description, `sendLine()` / `recvLine()`, string helpers | Mohsin |
+| `server.cpp` | Threading + signals | Listening socket, `select()` loop, one thread per client, Ctrl+C shutdown | Mohsin |
+| `commands.h/.cpp` | Command handling | LOGIN / SEND / GET / DELETE / LIST / QUIT, online-users list, `Connection` (one per client socket) | Sahil |
+| `storage.h/.cpp` | Database | `users.txt` + `messages.txt` flat-file storage | Sahil |
+| `client.cpp` | Client | CLI loop + receiver thread for real-time messages | Nakul |
+| `tests.cpp` | Unit tests | 55 checks: helpers, storage, commands, concurrency, stuck client, login races | Soummil |
 | `users.txt` | Configuration | The list of users who are allowed to log in | |
-| `Makefile` | Build | `make`, `make test`, `make guide`, `make clean` | |
-| `guide.pdf`, `guide/` | Documentation | The full code guide and its LaTeX source | |
+| `Makefile` | Build | `make`, `make test`, `make clean` | |
+| `design.pdf` | Documentation | The design document | |
 
 ## Architecture
 

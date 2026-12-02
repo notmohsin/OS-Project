@@ -12,18 +12,3 @@ messages.txt.tmp
 test_users.txt
 test_messages.txt
 
-# LaTeX build files for the guide (guide.pdf in the project root is kept)
-guide/*.aux
-guide/*.log
-guide/*.toc
-guide/*.out
-guide/*.fls
-guide/*.fdb_latexmk
-guide/guide.pdf
-
-# LaTeX build files for the design document (design.pdf in the root is kept)
-design/*.aux
-design/*.log
-design/*.toc
-design/*.out
-design/design.pdf
