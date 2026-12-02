@@ -11,13 +11,13 @@ The server stores all messages in a text file, so history survives a server rest
 
 > **How to run it:** see **[USAGE.md](USAGE.md)**. It covers building, starting the server, every client command, running on several machines, the demo script and troubleshooting.
 >
-> **How the code works:** see **[GUIDE.md](GUIDE.md)**. It walks through every function, the locks, step-by-step traces of each scenario, practice modifications and likely examiner questions.
+> **How the code works:** see **[guide.pdf](guide.pdf)** (LaTeX source in [guide/](guide/), rebuild with `make guide`). It explains the OS concepts the project demonstrates, walks through every function line by line, proves the locking is deadlock-free, traces each scenario step by step, and ends with practice modifications and likely examiner questions.
 
 ## Quick start
 
 ```bash
 make            # build ./server and ./client
-make test       # run the unit tests (expect: 50 passed, 0 failed)
+make test       # run the unit tests (expect: 55 passed, 0 failed)
 ./server        # terminal 1 - stop with Ctrl+C or by typing: quit
 ./client        # terminal 2, 3, ... then type: connect 127.0.0.1 alice
 ```
@@ -26,8 +26,8 @@ make test       # run the unit tests (expect: 50 passed, 0 failed)
 
 The code is deliberately small, so that every member of the group can explain any part of it and change it on the spot:
 
-- About 600 lines of program code plus about 200 lines of tests. Roughly 40% of all lines are comments.
-- It uses only basic C++: `string`, `vector`, `map`, `thread`, `mutex`.
+- About 700 lines of program code plus about 270 lines of tests (not counting comments and blank lines). Roughly a third of all lines are comments.
+- It uses only basic C++: `string`, `vector`, `map`, `thread`, `mutex`, `shared_ptr`.
 - It needs no external libraries. Storage is plain text files.
 - Every command is handled by one `if / else if` chain, so a change always goes in a predictable place.
 
@@ -37,12 +37,13 @@ The code is deliberately small, so that every member of the group can explain an
 |---|---|---|---|
 | `common.h` | Networking | Port, protocol description, `sendLine()` / `recvLine()`, string helpers | |
 | `server.cpp` | Threading + signals | Listening socket, `select()` loop, one thread per client, Ctrl+C shutdown | |
-| `commands.h/.cpp` | Command handling | LOGIN / SEND / GET / DELETE / LIST / QUIT, online-users list | |
+| `commands.h/.cpp` | Command handling | LOGIN / SEND / GET / DELETE / LIST / QUIT, online-users list, `Connection` (one per client socket) | |
 | `storage.h/.cpp` | Database | `users.txt` + `messages.txt` flat-file storage | |
 | `client.cpp` | Client | CLI loop + receiver thread for real-time messages | |
-| `tests.cpp` | Unit tests | 50 checks: helpers, storage, commands, concurrency | |
+| `tests.cpp` | Unit tests | 55 checks: helpers, storage, commands, concurrency, stuck client, login races | |
 | `users.txt` | Configuration | The list of users who are allowed to log in | |
-| `Makefile` | Build | `make`, `make test`, `make clean` | |
+| `Makefile` | Build | `make`, `make test`, `make guide`, `make clean` | |
+| `guide.pdf`, `guide/` | Documentation | The full code guide and its LaTeX source | |
 
 ## Architecture
 
@@ -52,7 +53,8 @@ The code is deliberately small, so that every member of the group can explain an
  |  main thread                 |          |  main thread                               |
  |   reads keyboard, sends      |  TCP     |   select() on listen socket + keyboard     |
  |   SEND/GET/DELETE/LIST/QUIT -+--------->|   accept() -> starts a clientThread        |
- |                              |  port    |   Ctrl+C -> broadcast SHUTDOWN, join all   |
+ |                              |  port    |   joins finished threads every loop        |
+ |                              |          |   Ctrl+C -> broadcast SHUTDOWN, join all   |
  |  receiver thread             |  5555    |                                            |
  |   prints MSG/OK/INFO/ERR <---+----------+-- clientThread (one per connected client)  |
  |   exits on SHUTDOWN          |          |     handleLogin() / handleCommand()        |
@@ -92,7 +94,10 @@ Here is what happens when alice types `sendmessage bob hi there`:
 
 - `unread=1` means the receiver was offline. The message is shown at their next login and then set to `0`.
 - Only the first three `|` are separators, so a `|` inside the message text is safe.
-- The whole file is loaded into memory at startup. Every change rewrites it: the server writes a temp file, then uses `rename()` to replace the old one, so a crash during a write leaves the old file intact.
+- The whole file is loaded into memory at startup.
+- A new message is **appended** to the end of the file (one short write, opened with `O_APPEND`).
+- Changing old messages (delete, mark as read) **rewrites** the file: the server writes a temp file, then uses `rename()` to replace the old one, so a crash during a write leaves the old file intact.
+- At startup the file is rewritten once, which also drops a half-written last line if the server was killed mid-append.
 
 ## Threads and synchronization
 
@@ -103,53 +108,63 @@ Here is what happens when alice types `sendmessage bob hi there`:
 | Mutex | File | Protects |
 |---|---|---|
 | `storageMutex` | storage.cpp | the in-memory message list and `messages.txt` |
-| `onlineMutex` | commands.cpp | the map of online users (username → socket) |
-| `sendMutex` | commands.cpp | writing to client sockets, so two threads can't interleave bytes |
+| `onlineMutex` | commands.cpp | the map of online users (username → connection) |
+| `Connection::writeMutex` | commands.h | writing to **one** client socket, so two threads can't interleave bytes. One per client, so a slow client only delays writes to itself |
 | `logMutex` | commands.cpp | the server console |
-| `connMutex` | server.cpp | the set of open sockets, used at shutdown |
+| `connMutex` | server.cpp | the set of open connections, used at shutdown |
+| `finishedMutex` | server.cpp | the list of finished client threads waiting to be joined |
 | `printMutex` | client.cpp | the client screen (shared by both client threads) |
 
-**How deadlock is avoided:**
+**How deadlock is avoided: a fixed lock order.** When a thread needs several locks it takes them in this order, and never goes back up the list:
 
-- A thread never holds `storageMutex`, `onlineMutex` and `connMutex` together. It copies what it needs, unlocks, and only then takes the next lock.
-- `sendMutex` and `logMutex` are only ever taken *last*, and no other lock is taken while holding them.
-- At shutdown, the main thread releases `connMutex` *before* it `join()`s the client threads. Each exiting thread needs `connMutex` to remove itself, so joining while holding that lock would deadlock.
+1. one connection's `writeMutex` (only `handleLogin` holds it while taking other locks)
+2. `onlineMutex`
+3. `storageMutex`
+4. `logMutex`
+
+A thread also never holds two connections' `writeMutex` at once. `connMutex` and `finishedMutex` are always taken on their own. A deadlock needs a cycle of threads each waiting for a lock the next one holds, and with a fixed order no such cycle can form.
+
+At shutdown, the main thread copies the connection list and releases `connMutex` *before* sending and before it `join()`s the client threads. Each exiting thread needs `connMutex` to remove itself, so joining while holding that lock would deadlock.
 
 ## OS concepts used
 
 | Concept | Where |
 |---|---|
 | Processes | the server and each client are separate processes |
-| Threads | `std::thread` per client (server.cpp); receiver thread (client.cpp) |
-| Synchronization | `std::mutex` + `lock_guard` (table above) |
+| Threads | `std::thread` per client (server.cpp); receiver thread (client.cpp); finished threads are reaped with `join()`, like `waitpid()` reaps zombie processes |
+| Synchronization | `std::mutex` + `lock_guard` (table above); a fixed lock order prevents deadlock; `shared_ptr` reference counting keeps a socket open while any thread still uses it |
 | IPC | TCP sockets (`socket`, `bind`, `listen`, `accept`, `connect`, `send`, `recv`) |
 | I/O multiplexing | `select()` in the server waits on the listening socket and the keyboard together |
-| File system | `users.txt`, `messages.txt`; atomic save with `rename()` |
-| Signals | `SIGINT`/`SIGTERM` → graceful shutdown with broadcast; `SIGPIPE` ignored |
+| I/O timeouts | `SO_SNDTIMEO` stops one client that never reads from blocking the server forever |
+| File system | `users.txt`, `messages.txt`; `O_APPEND` for new messages; atomic save with `rename()` |
+| Signals | `sigaction` for `SIGINT`/`SIGTERM` → graceful shutdown with broadcast; client threads block these signals with `pthread_sigmask`, so they always reach the main thread; `SIGPIPE` ignored |
 
 ## Testing
 
-`make test` runs 50 checks in `tests.cpp` with no test framework:
+`make test` runs 55 checks in `tests.cpp` with no test framework:
 
 1. **String helpers:** `trim()`, `splitFirstWord()`.
 2. **File format:** `formatMessage()` / `parseMessage()`, including a `|` inside the text.
 3. **Storage:** saving, history in both directions, unread delivery, persistence after a reload, deletion.
 4. **Commands:** login, duplicate and unknown logins, offline and live delivery, history, delete, user list, errors. These use `socketpair()`, so no network is needed.
 5. **Concurrency:** 5 threads save 500 messages at once, and exactly 500 are stored. 5 threads log in as the same user at once, and exactly 1 succeeds.
+6. **Stuck client:** a client that never reads is flooded. Other clients still get replies at once, the sender gives up after the send timeout, and the stuck client is disconnected.
+7. **Login races:** 200 times, bob logs in at the same moment alice sends him a message. Every time, the welcome line comes first and the message arrives exactly once.
 
 End-to-end behaviour (server plus 6 real clients) is covered by the demo script in [USAGE.md](USAGE.md).
 
 ## Known limitations and likely questions
 
-- **One global `sendMutex`.** It is simpler than one lock per client. The cost is that if one client stops reading and its socket buffer fills up, other sends wait behind it. Per-client locks would fix this.
-- **Small timing window in SEND.** We look up the receiver's socket, release `onlineMutex`, then send. If the receiver disconnects in that instant, the live send fails. The message is still saved, so it appears in `getmessages`.
+- **A client that stops reading is disconnected.** If the server has data for a client and cannot send any of it for 2 seconds (`SEND_TIMEOUT_MS`), it drops that client. A short pause (Ctrl+Z for a moment) is fine, because the socket buffers absorb hundreds of kilobytes first.
+- **`onlineMutex` is held during a disk append.** SEND looks up the receiver and saves the message under one lock, so a login can't slip in between. The cost is that logins and `getuserlist` wait for that short write.
 - **Lines over 4096 characters.** These are treated as a broken connection (`MAX_LINE` in `common.h`), so a huge message disconnects the sender.
 - **Save failures are silent.** If `messages.txt` can't be written (for example, no permission), messages stay in memory only and no error is shown.
 - **`users.txt` is read once at startup.** Adding a user requires restarting the server.
 - **Why the client uses `_exit()` instead of `exit()`.** In testing, the client froze after "Server shutting down..." until Enter was pressed. The main thread is blocked in `getline()` and holds the stdin lock. `exit()` tries to clean up stdin, so it waits for that lock. `_exit()` skips the cleanup. See `endProcess()` in client.cpp.
 - **Why `select()` with a timeout.** A plain `accept()` blocks forever and would never notice Ctrl+C. `select()` wakes up at least once a second to check the stop flag. It also watches the keyboard for the `quit` command.
 - **Why the signal handler only sets a flag.** A handler can run in the middle of any instruction, even while a mutex is held. Locking or sending inside it could deadlock, so the main loop does the real work instead.
-- **Whole-file rewrite on every change.** This is fine for a demo. It would be too slow for millions of messages; SQLite or append-only logs would scale better.
+- **Whole-file rewrite on delete and mark-as-read.** New messages are appended, but deleting or marking messages as read rewrites the file. This is fine for a demo. It would be too slow for millions of messages; SQLite would scale better.
+- **No `fsync()`.** A saved message is in the kernel's page cache, so it survives the server crashing, but a power cut in the next few seconds could lose it.
 
 ## How to add a command
 

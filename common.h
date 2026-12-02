@@ -58,6 +58,11 @@ const size_t MAX_LINE = 4096;
 // Why MSG_NOSIGNAL? Writing to a socket whose other end has closed
 // normally raises SIGPIPE, which KILLS the whole process. With this flag
 // send() just returns -1 instead, and we handle it like any other error.
+//
+// Timeouts: the server gives every client socket a send timeout
+// (SO_SNDTIMEO, see Connection in commands.h). If send() cannot make any
+// progress for that long, it returns -1 with errno EAGAIN, and we return
+// false here too.
 // ---------------------------------------------------------------------
 inline bool sendLine(int fd, const std::string& text) {
     std::string data = text + "\n";

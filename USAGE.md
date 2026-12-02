@@ -305,7 +305,7 @@ carol|eve|0|burst
 rm messages.txt
 ```
 
-If you delete it while the server is running, the server rewrites the full file from memory on the next change, and the history comes back.
+If you delete it while the server is running, the server still has the whole history in memory, and it writes all of it back the next time it rewrites the file (after a `deletemessages`, or a login that delivers unread messages).
 
 ## 8. Running the tests
 
@@ -316,7 +316,7 @@ make test
 The test program prints `PASS` or `FAIL` for each check. Lines starting with `[server]` are normal log output from the command handlers being tested. The last line should be:
 
 ```
-50 passed, 0 failed
+55 passed, 0 failed
 ```
 
 The tests use their own temporary files (`test_users.txt`, `test_messages.txt`) and delete them afterwards, so they never touch the real `users.txt` or `messages.txt`. You can run them while the server is running.
@@ -329,7 +329,7 @@ This script needs one server terminal and at least 5 client terminals. It covers
 
 | # | Where | Type | You should see |
 |---|---|---|---|
-| 0 | anywhere | `make clean && make && make test` | `50 passed, 0 failed` |
+| 0 | anywhere | `make clean && make && make test` | `55 passed, 0 failed` |
 | 1 | server | `rm -f messages.txt` (optional fresh start), then `./server` | `Server listening on port 5555...` |
 | 2 | clients 1–5 | `./client`, then `connect <IP> alice` (then bob, carol, dave, eve) | `Welcome, alice! ...` and `[server] alice connected` |
 | 3 | alice | `getuserlist` | `Online users (5): alice, bob, carol, dave, eve` |
@@ -358,7 +358,7 @@ This script needs one server terminal and at least 5 client terminals. It covers
 | `Invalid IP address: myserver` | A hostname was used | Use the numeric IP or `localhost` |
 | `Login failed: Unknown user ...` | The name isn't in `users.txt` | Add it and restart the server |
 | `Login failed: User 'x' is already logged in...` | The same name is already connected | Use another name, or `shutdown` the other client |
-| `Lost connection to the server.` while chatting | The server crashed or the network dropped. A single message over 4096 characters also causes this | Restart the server and reconnect; keep messages shorter |
+| `Lost connection to the server.` while chatting | The server crashed or the network dropped. A single message over 4096 characters also causes this. So does a client that stops reading (e.g. paused with Ctrl+Z) while the server has a lot of data for it: after 2 seconds of being unable to send, the server drops that client | Restart the server and reconnect; keep messages shorter; don't leave a client paused |
 | The server window seems frozen after `./server &` | A background process that reads the keyboard gets paused | Run `./server` in the foreground |
 | `make: g++: No such file or directory` | No compiler installed | Install it (section 1) |
 | `./server: Permission denied` | The file isn't executable, e.g. after unzipping on another system | Run `make clean && make` |

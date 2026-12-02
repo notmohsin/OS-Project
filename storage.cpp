@@ -5,9 +5,10 @@
 // DESIGN (kept deliberately simple):
 //   - At startup we read the whole messages.txt into a vector in memory.
 //   - Reads (getConversation) just look at the vector.
-//   - Every change (save / delete / mark-as-read) updates the vector and
-//     then REWRITES the whole file. Slow for millions of messages, but
-//     simple, easy to explain, and fine for a class demo.
+//   - A NEW message is appended to the end of the file (one short write).
+//   - A change to OLD messages (delete, mark-as-read) updates the vector
+//     and then REWRITES the whole file. That is slow for millions of
+//     messages, but simple, easy to explain, and fine for a class demo.
 //
 // SYNCHRONIZATION:
 //   `storageMutex` protects the `messages` vector AND the file.
@@ -19,8 +20,10 @@
 //   `validUsers` is only written once in initStorage(), BEFORE any client
 //   threads exist. After that it is only read, so it needs no lock.
 //
-// LOCK RULE (prevents deadlock): code in this file never calls functions
-// that lock other mutexes while holding storageMutex.
+// LOCK RULE (prevents deadlock): storageMutex is level 3 in the lock
+// order (see commands.cpp). Callers may already hold onlineMutex, but
+// code in this file never takes any other lock while holding
+// storageMutex.
 // =====================================================================
 
 #include "storage.h"
@@ -87,6 +90,20 @@ static void writeAllToDisk() {
 }
 
 // ---------------------------------------------------------------------
+// appendToDisk: add ONE message line to the end of messages.txt.
+// CALLER MUST ALREADY HOLD storageMutex.
+//
+// std::ios::app opens the file with O_APPEND: the kernel moves to the
+// end of the file before every write, so the line can never overwrite
+// existing data. Cost: one short write, however long the history is.
+// ---------------------------------------------------------------------
+static void appendToDisk(const Message& m) {
+    std::ofstream out(messagesPath, std::ios::app);
+    if (!out) return;                      // can't write: keep data in memory only
+    out << formatMessage(m) << "\n";
+}   // <- out is closed here, which hands the data to the kernel
+
+// ---------------------------------------------------------------------
 // isBetween: true if message m was exchanged between users a and b
 // (in either direction).
 // ---------------------------------------------------------------------
@@ -120,6 +137,13 @@ bool initStorage(const std::string& usersFile, const std::string& messagesFile) 
         Message m;
         if (parseMessage(line, m)) messages.push_back(m);
     }
+    msgs.close();
+
+    // 3) Write the file back out cleanly. This creates messages.txt on the
+    //    first run, and drops any broken line (e.g. a half-written last
+    //    line if the server was killed in the middle of an append), so
+    //    later appends always start on a fresh line.
+    writeAllToDisk();
     return !validUsers.empty();
 }
 
@@ -131,7 +155,7 @@ bool isValidUser(const std::string& name) {
 }
 
 // ---------------------------------------------------------------------
-// saveMessage: append a message and persist it.
+// saveMessage: add a message to memory and append it to the file.
 // ---------------------------------------------------------------------
 void saveMessage(const std::string& from, const std::string& to,
                  const std::string& text, bool unread) {
@@ -142,7 +166,7 @@ void saveMessage(const std::string& from, const std::string& to,
     m.unread = unread;
     m.text = text;
     messages.push_back(m);
-    writeAllToDisk();
+    appendToDisk(m);
 }
 
 // ---------------------------------------------------------------------
