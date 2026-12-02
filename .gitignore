@@ -1,0 +1,13 @@
+# Compiled programs (rebuild with `make`)
+server
+client
+tests
+*.o
+
+# Runtime data created by the server (each machine has its own message history)
+messages.txt
+messages.txt.tmp
+
+# Temporary files created by `make test`
+test_users.txt
+test_messages.txt

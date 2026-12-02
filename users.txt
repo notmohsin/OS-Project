@@ -1,0 +1,7 @@
+# Valid users - one name per line. Lines starting with '#' are ignored.
+alice
+bob
+carol
+dave
+eve
+frank
