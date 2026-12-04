@@ -1,0 +1,333 @@
+% =====================================================================
+\chapter{Under the Hood: What the Kernel Does, and How to Watch It}
+\label{ch:underhood}
+% =====================================================================
+
+The earlier chapters explain the code. This chapter goes one level lower:
+what the \emph{kernel} does while our code runs, and how you can
+\textbf{see it with your own eyes} on the running system. Being able to
+show an examiner the six threads of the server, or the sockets in the
+kernel's table, is far more convincing than describing them.
+
+Every measurement in this chapter was taken on the submitted code (Linux,
+\code{g++ -O0}, 5 scripted clients on \code{127.0.0.1}). Exact numbers will
+differ on your machine; the shape will not.
+
+% ---------------------------------------------------------------------
+\section{One message, all the way through the kernel}
+
+Follow \code{sendmessage bob hi} typed by alice, with bob online. User-space
+work is in plain text; \textbf{bold} steps are system calls, where the
+thread enters the kernel.
+
+\begin{enumerate}
+  \item \textbf{Alice's terminal.} The terminal driver collects her
+    keystrokes (canonical mode) and only when she presses Enter does the
+    client's main thread, sleeping in \textbf{\fn{read} on fd 0} inside
+    \code{getline}, wake up with the whole line.
+  \item \textbf{Alice's client, main thread.} \fn{splitFirstWord} parses
+    the line and \fn{sendLine} builds \code{"SEND bob hi\textbackslash n"}
+    (12 bytes). \textbf{\fn{send}} copies those bytes into the kernel's
+    \emph{send buffer} for her socket and returns at once. The thread
+    goes back to \code{getline}. It does \emph{not} wait for a reply: the
+    receiver thread will print it.
+  \item \textbf{Alice's kernel} cuts the bytes into a TCP segment, adds
+    sequence numbers, and transmits it (over loopback, or the Wi-Fi card).
+  \item \textbf{The server's kernel} receives the segment, sends a TCP
+    acknowledgement, puts the 12 bytes in the \emph{receive buffer} of
+    alice's server socket, and \emph{wakes} the one thread sleeping in
+    \fn{recv} on it: alice's client thread on the server.
+  \item \textbf{Alice's server thread} returns from \textbf{\fn{recv}} with
+    one byte and calls it again, 12 times in all (\fn{recvLine} reads one
+    byte per call), until it sees the newline.
+  \item \fn{handleCommand} takes \code{onlineMutex}. If no other thread
+    holds it, this is a single atomic instruction in user space, with no
+    system call at all (the \emph{futex fast path}). It finds bob's
+    \code{ConnPtr}, then \fn{saveMessage} takes \code{storageMutex} (fast
+    path again), appends to the vector, and \fn{appendToDisk} opens
+    \file{messages.txt} with \code{O_APPEND}, \textbf{\fn{write}s} one line
+    and \textbf{\fn{close}s} it. The write only copies the line into the
+    kernel's \emph{page cache}; the disk is written later by the kernel.
+    Both locks are released.
+  \item \fn{sendTo}: takes bob's \code{writeMutex}, \textbf{\fn{send}}s
+    \code{"MSG alice hi\textbackslash n"} into bob's socket send buffer,
+    releases the lock. Then \textbf{\fn{send}}s \code{"OK Message delivered
+    to bob."} to alice, and \fn{logEvent} \textbf{\fn{write}s} the log
+    line to the server's terminal.
+  \item \textbf{Bob's kernel} receives the segment and wakes bob's
+    \emph{receiver} thread, sleeping in \fn{recv}. It reads the line,
+    takes \code{printMutex} and \textbf{\fn{write}s}
+    \code{Message from alice: hi} to fd 1, bob's terminal.
+  \item Alice's receiver thread does the same with the \code{OK} line.
+\end{enumerate}
+
+\begin{ideabox}[what this shows]
+  \begin{itemize}
+    \item The two machines never share memory: everything crosses as bytes
+      through two kernels. That is what makes sockets \textbf{IPC}.
+    \item Most of the server's system calls for this message are the
+      one-byte \fn{recv}s. That is the price of the simplest correct
+      framing. A faster version would \fn{recv} into a 4\,KB buffer and
+      split lines out of it.
+    \item \textbf{Uncontended locks cost no system call.} The kernel is only
+      involved when a thread actually has to wait (\code{futex(FUTEX_WAIT)})
+      or wake a waiter (\code{futex(FUTEX_WAKE)}).
+    \item ``Saved'' means ``in the page cache'': it survives the server
+      crashing, but not a power cut (we do not call \fn{fsync}).
+  \end{itemize}
+\end{ideabox}
+
+\begin{tipbox}[seeing the system calls yourself]
+  If \code{strace} is installed (\code{sudo pacman -S strace} or
+  \code{sudo apt install strace}), run the server as
+  \code{strace -f -e trace=network,read,write,openat,close ./server} and
+  send one message. \code{-f} follows every thread; each line is tagged
+  with the thread id, so you can see alice's thread doing the
+  \fn{recv}s and the \fn{send} to bob.
+\end{tipbox}
+
+% ---------------------------------------------------------------------
+\section{Watching the running server}
+\label{sec:watch}
+
+Start the server and five clients, then open one more terminal. These
+commands need no special rights, because they only look at your own
+processes. Each item shows what \emph{we} saw.
+
+\subsection{The threads}
+
+\begin{lstlisting}[style=plain]
+$ grep Threads /proc/$(pgrep -x server)/status
+Threads:	6
+$ ps -L -o pid,lwp,stat,wchan:20,comm -p $(pgrep -x server)
+    PID     LWP STAT WCHAN                COMMAND
+ 123789  123789 Sl   poll_schedule_timeou server     <- main thread, in select()
+ 123789  123795 Sl   wait_woken           server     <- alice's thread, in recv()
+ 123789  123796 Sl   wait_woken           server     <- bob's thread, in recv()
+ ...
+\end{lstlisting}
+
+\begin{itemize}
+  \item \textbf{One PID, several LWPs.} All threads share one process id;
+    each has its own kernel task id (\emph{light-weight process}). The
+    main thread's LWP equals the PID. This is the ``1:1'' model: every
+    \code{std::thread} is a kernel task, scheduled independently.
+  \item \textbf{\code{S} = sleeping}, \code{l} = multi-threaded process
+    (an extra \code{N} just means the process runs at a lower priority).
+    Every thread is asleep: none is using CPU while it waits.
+  \item \textbf{\code{WCHAN}} is the kernel function the thread sleeps in.
+    \code{poll_schedule_timeout} is the kernel side of \fn{select}
+    (\fn{select} and \fn{poll} share code); \code{wait_woken} is where a
+    TCP \fn{recv} waits for data. This is the clearest live proof of the
+    design: one thread multiplexing with \fn{select}, one thread per
+    client blocked in \fn{recv}.
+  \item When a client quits, its line disappears within about a second
+    (the reaper). That shows threads being joined.
+\end{itemize}
+
+\subsection{The sockets}
+
+\begin{lstlisting}[style=plain]
+$ ss -tlnp | grep 5555          # the listening socket
+LISTEN 0      16      0.0.0.0:5555     0.0.0.0:*    users:(("server",pid=...,fd=3))
+$ ss -tnp | grep 5555           # one ESTABLISHED socket per client, on each side
+ESTAB  0      0     127.0.0.1:5555   127.0.0.1:46690  users:(("server",pid=...,fd=4))
+ESTAB  0      0     127.0.0.1:46690  127.0.0.1:5555   users:(("client",pid=...,fd=3))
+...
+\end{lstlisting}
+
+\begin{itemize}
+  \item The listening socket shows a backlog of \textbf{16}, the number
+    we passed to \fn{listen}, and \code{0.0.0.0}, i.e.\ \code{INADDR_ANY}.
+  \item Each connection appears \emph{twice} on one machine: the server's
+    end (local port 5555) and the client's end (a random \emph{ephemeral}
+    port, here 46690, chosen by the client's kernel at \fn{connect}).
+  \item The two numbers after the state are \code{Recv-Q} and
+    \code{Send-Q}: bytes sitting in the kernel buffers. Normally 0. Pause
+    a client with Ctrl+Z and have others message it: its \code{Recv-Q}
+    grows, then the server's \code{Send-Q} for it grows. That is the
+    flow-control situation of Section~\ref{sec:stuck}, made visible.
+\end{itemize}
+
+\subsection{The file descriptors}
+
+\begin{lstlisting}[style=plain]
+$ ls -l /proc/$(pgrep -x server)/fd
+0 -> /dev/pts/1        stdin  (the keyboard: 'quit', 'users')
+1 -> /dev/pts/1        stdout (the [server] log)
+2 -> /dev/pts/1        stderr
+3 -> socket:[407366]   the listening socket
+4 -> socket:[412788]   alice
+5 -> socket:[412789]   bob   ... and so on
+\end{lstlisting}
+
+The kernel always hands out the \textbf{lowest free number}. So when alice
+disconnects and fd 4 is closed, the next client to connect gets fd 4 again.
+This is exactly why the code closes a socket only when the last
+\code{ConnPtr} to it is gone (Section~\ref{sec:race-fd}): otherwise a
+thread still holding the number ``4'' for alice could write into the new
+client's connection. All threads share this one fd table.
+
+\subsection{The memory}
+
+\begin{lstlisting}[style=plain]
+$ grep -E 'VmSize|VmRSS' /proc/$(pgrep -x server)/status
+                 no clients     5 clients
+VmSize (virtual)   7500 kB     376160 kB
+VmRSS  (in RAM)    4072 kB       4392 kB
+\end{lstlisting}
+
+Five threads added about 360\,MB of \emph{virtual} address space but only
+about 320\,kB of real memory. Each thread reserves an 8\,MB stack, and
+glibc's allocator may reserve a separate 64\,MB heap region (``arena'') for
+a thread to reduce lock contention inside \fn{malloc}. Reserving address
+space is free; RAM is used only for pages actually touched (demand paging).
+So ``a thread costs 8\,MB'' is true of address space, not of RAM.
+
+\begin{tipbox}[a two-minute ``OS tour'' for the demo]
+  With the server and 5 clients running: show
+  \code{grep Threads /proc/$(pgrep -x server)/status} (6), then
+  \code{ps -L ...} with the \code{WCHAN} column (``all asleep, in
+  \fn{select} and \fn{recv}''), then \code{ss -tnp | grep 5555} (``one
+  socket per client on each side''). Quit one client and repeat the
+  first command (5): the thread was joined. This directly answers ``be ready
+  to answer questions about thread handling''.
+\end{tipbox}
+
+% ---------------------------------------------------------------------
+\section{The life of a TCP connection}
+
+\begin{enumerate}
+  \item \textbf{Handshake, done by the kernels.} The client's
+    \fn{connect} sends SYN; the server's kernel answers SYN-ACK; the client
+    answers ACK. The server program is not involved: the kernel completes
+    the handshake for a socket in the \code{LISTEN} state by itself.
+  \item \textbf{The accept queue.} Completed connections wait in the
+    listening socket's queue until the program calls \fn{accept}. Its
+    length is the backlog (16 for us; the kernel caps it at
+    \file{/proc/sys/net/core/somaxconn}). A consequence worth knowing: the
+    client's \fn{connect} succeeds as soon as the handshake is done,
+    \emph{before} the server calls \fn{accept}. If the queue is full, the
+    server's kernel drops new SYNs and the clients' kernels retry, so a
+    connection is delayed rather than refused.
+  \item \textbf{\fn{accept}} removes one connection from the queue and
+    gives it a new fd. The listening socket stays open for the next one.
+  \item \textbf{Data} flows both ways through per-socket send and receive
+    buffers. \fn{send} returns once bytes are \emph{in the local buffer},
+    not when the other side has read them.
+  \item \textbf{Closing.} \fn{shutdown} or \fn{close} sends FIN: ``I will
+    send no more''. The peer's \fn{recv} then returns 0 once it has read
+    everything before the FIN. That is how every thread in this project
+    learns that its peer is gone.
+  \item \textbf{\code{TIME_WAIT}.} The side that closes first keeps a
+    small record of the connection for up to a couple of minutes, so that
+    delayed packets cannot be mistaken for a new connection. When the
+    server is stopped with Ctrl+C it closes first, which is why
+    \code{SO_REUSEADDR} is needed to restart it at once.
+  \item \textbf{RST.} If data arrives for a socket that is already fully
+    closed, the kernel answers with a reset. Writing to such a
+    connection raises \code{SIGPIPE}, which is why the server ignores
+    \code{SIGPIPE} and uses \code{MSG_NOSIGNAL}.
+\end{enumerate}
+
+\begin{warnbox}[what TCP cannot tell you]
+  If a peer vanishes \emph{without} sending FIN or RST (cable pulled,
+  laptop lid closed, Wi-Fi dropped), nothing arrives, so a blocked
+  \fn{recv} simply keeps waiting. TCP only notices when it tries to send
+  and gets no acknowledgements, after retrying for many minutes. Our
+  server does not enable \code{SO_KEEPALIVE}, so such a user stays
+  ``online'' for a long time. In the demo, quit clients with
+  \code{shutdown} or Ctrl+C, not by closing a laptop.
+\end{warnbox}
+
+% ---------------------------------------------------------------------
+\section{Scheduling and why races happen even on one core}
+
+The kernel scheduler runs \emph{tasks} (threads), not processes. At any
+moment a running thread can be \textbf{preempted}: a timer interrupt
+arrives, the kernel saves its registers and runs another thread. This can
+happen between \emph{any} two machine instructions, including in the
+middle of \code{onlineUsers[username] = conn}, which is hundreds of
+instructions (tree search, node allocation, rebalancing).
+
+That is why a data race is possible even on a single-core machine: thread
+A can be stopped half-way through changing the map, and thread B then runs
+and sees it half-changed. On a multi-core machine both can run truly
+simultaneously, which makes the window larger. A mutex closes the window:
+if A is preempted while holding the lock, B blocks when it tries to take
+it, and A finishes its update once it runs again.
+
+\begin{osbox}[context switch]
+  Switching between two threads of the \emph{same} process is cheaper
+  than between processes: the address space (page tables) stays the same,
+  only registers and the stack pointer change. A thread that blocks
+  (\fn{recv} with no data, a held mutex) gives up the CPU voluntarily; one
+  whose time slice ends is preempted. Both are context switches; you can
+  count them per thread in \file{/proc/<pid>/task/<tid>/status}
+  (\code{voluntary_ctxt_switches}, \code{nonvoluntary_ctxt_switches}).
+\end{osbox}
+
+% ---------------------------------------------------------------------
+\section{Inside a mutex: the futex}
+
+A \code{std::mutex} on Linux is an integer in user memory, typically
+0 = free, 1 = locked, 2 = locked with waiters.
+
+\begin{itemize}
+  \item \textbf{lock(), uncontended:} one atomic compare-and-swap changes
+    0 to 1. No system call: a few nanoseconds.
+  \item \textbf{lock(), contended:} the thread marks the lock ``has
+    waiters'' and calls \code{futex(FUTEX_WAIT)}. The kernel puts it to
+    sleep on a wait queue keyed by that memory address, \emph{unless} the
+    value has changed meanwhile (so a wake-up cannot be missed).
+  \item \textbf{unlock():} an atomic exchange sets it back to 0. Only if
+    there were waiters does it call \code{futex(FUTEX_WAKE)} to wake one.
+\end{itemize}
+
+So a mutex is ``spin-free'': a waiting thread sleeps in the kernel and uses
+no CPU, exactly like a thread in \fn{recv}. In our server almost every lock
+is uncontended, so locking costs almost nothing. That is also why holding a
+lock during something slow (a 2-second \fn{send}) is the real danger, not
+the locking itself.
+
+% ---------------------------------------------------------------------
+\section{Signals in a multi-threaded process}
+
+\begin{itemize}
+  \item A signal sent to a \emph{process} (Ctrl+C sends \code{SIGINT} to
+    the foreground process group; \code{kill <pid>} sends \code{SIGTERM})
+    is delivered to \textbf{one} thread that does not block it, chosen by
+    the kernel. Our client threads block both, so it is always the main
+    thread.
+  \item \textbf{Handlers are per process, masks are per thread.}
+    \fn{sigaction} sets one handler for everyone; \fn{pthread_sigmask}
+    changes only the calling thread's mask.
+  \item If the chosen thread is inside a blocking system call
+    (\fn{select}), the kernel interrupts it, runs the handler, and, because
+    we did not set \code{SA_RESTART}, makes the call return $-1$ with
+    \code{errno = EINTR}. The loop then re-checks \code{stopRequested}
+    immediately.
+  \item The handler only sets a \code{volatile sig_atomic_t}, because it
+    may run in the middle of anything, including while the main thread
+    holds a mutex or is inside \fn{malloc}. Calling \fn{logEvent} there
+    (which takes \code{logMutex}) could deadlock the thread with itself.
+\end{itemize}
+
+% ---------------------------------------------------------------------
+\section{Where the limits are}
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}p{3.6cm}X}
+\toprule
+\textbf{Resource} & \textbf{Limit} & \textbf{What happens} \\ \midrule
+open fds per process & \code{ulimit -n} (often 1024 or more) & \fn{accept} fails (\code{EMFILE}) and the loop \code{continue}s; the connection stays queued, so \fn{select} reports it ready again at once and the main thread spins until an fd is freed \\
+accept queue & backlog 16, capped by \code{somaxconn} & a burst of more than 16 simultaneous connects is delayed, not refused \\
+threads & kernel and memory limits; thousands are possible & creation fails: \code{std::thread} throws, which ends the server (a known limit) \\
+line length & 4096 bytes (\code{MAX_LINE}) & that connection is dropped \\
+messages & all kept in RAM & \code{GET}/\code{DELETE}/login scan all of them under \code{storageMutex} \\
+slow reader & 2\,s send timeout & that client is disconnected; others are unaffected \\
+\bottomrule
+\end{tabularx}
+\end{center}

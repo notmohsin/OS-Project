@@ -1,0 +1,725 @@
+% =====================================================================
+\chapter{The OS Concepts This Project Demonstrates}
+\label{ch:concepts}
+% =====================================================================
+
+The project specification lists seven OS concepts the project must use.
+This chapter takes them one at a time. For each one it explains the
+theory, as covered in the course, and then shows \emph{exactly} where and
+how our code demonstrates it. Table~\ref{tab:concepts} at the end
+summarises everything on one page; it is a good page to have open during
+the demo.
+
+% =====================================================================
+\section{Process management}
+\label{sec:processes}
+
+\subsection{Programs and processes}
+
+A \textbf{program} is a file on disk (\file{./server}, \file{./client}).
+A \textbf{process} is a program \emph{in execution}: the kernel gives it
+its own \textbf{virtual address space} (code, global variables, heap,
+stacks), a \textbf{process ID}, a table of \textbf{open file descriptors},
+signal dispositions, and a slot in the scheduler. The kernel keeps all of
+this in the process's \emph{process control block} (on Linux,
+\code{struct task_struct}).
+
+When you type \code{./server} in a terminal, the shell calls
+\fn{fork} to make a copy of itself, and the child calls \fn{exec} to
+replace its program with \file{server}. Every \code{./client} you start
+is another, completely separate process.
+
+\begin{osbox}[process isolation]
+  The server and each client are \textbf{separate processes} with
+  separate address spaces. A client cannot read or corrupt the server's
+  memory; the \emph{only} way they can affect each other is through the
+  kernel, here through sockets (IPC, Section~\ref{sec:ipc}). That is why a
+  crashing client can never crash the server, and why the specification
+  says ``clients do not directly connect to other users. All messages are
+  routed through the server''.
+\end{osbox}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small]
+  \node[proc, minimum width=5.6cm, minimum height=4.5cm, label={[font=\bfseries]above:server process (PID 4100)}] (sp) {};
+  \node[anchor=north west, align=left, font=\scriptsize] at ($(sp.north west)+(2mm,-2mm)$) {%
+    \textbf{address space:} code, globals,\\ heap (messages, onlineUsers),\\ one stack per thread};
+  \node[draw, fill=white, anchor=south west, font=\scriptsize\ttfamily, align=left] (sfd) at ($(sp.south west)+(2mm,2mm)$) {%
+    \textrm{\textbf{fd table}}\\ 0 stdin (keyboard)\\ 1 stdout\\ 2 stderr\\ 3 listening socket\\ 4 socket to alice\\ 5 socket to bob};
+  \node[proc, minimum width=3.6cm, minimum height=2.0cm, right=2.4cm of sp.north east, anchor=north west, label={[font=\bfseries]above:client (alice)}] (c1) {};
+  \node[draw, fill=white, font=\scriptsize\ttfamily, align=left] (c1fd) at (c1) {\textrm{\textbf{fd table}}\\ 0 stdin \quad 3 socket};
+  \node[proc, minimum width=3.6cm, minimum height=2.0cm, below=0.6cm of c1, label={[font=\bfseries]below:client (bob)}] (c2) {};
+  \node[draw, fill=white, font=\scriptsize\ttfamily, align=left] (c2fd) at (c2) {\textrm{\textbf{fd table}}\\ 0 stdin \quad 3 socket};
+  \node[draw=black!50, dashed, fit=(sp)(c1)(c2), inner sep=8mm, label={[font=\scriptsize]below:kernel: owns the sockets and their buffers; processes only hold fd numbers}] (k) {};
+  \draw[darr, osblue] ($(sfd.east)+(0,0.05)$) -- node[lbl, pos=0.55]{TCP} (c1fd.west);
+  \draw[darr, osblue] ($(sfd.east)+(0,-0.35)$) -- node[lbl, pos=0.55]{TCP} (c2fd.west);
+\end{tikzpicture}
+\caption{Three separate processes. Each has its own address space and its own file
+descriptor table. The sockets themselves live in the kernel.}
+\label{fig:processes}
+\end{figure}
+
+\subsection{What the kernel does when a process dies}
+
+When a process ends, \emph{for any reason}, including \code{kill -9}, the
+kernel closes all of its file descriptors. For a TCP socket that means
+the other side receives an end-of-file. This is how our server notices a
+client that crashed or whose terminal was closed: the client thread's
+\fn{recv} returns 0, \fn{recvLine} returns \code{false}, the loop in
+\fn{clientThread} ends, and \fn{logoutUser} removes the user from the
+online list (Chapter~\ref{ch:server}). No ``heartbeat'' messages are needed:
+the kernel does the work.
+
+\subsection{Ending a process: \texttt{return}, \texttt{exit()} and \texttt{\_exit()}}
+\label{sec:exit}
+
+There are three ways our programs end:
+
+\begin{description}
+  \item[\code{return} from \code{main}] Same as calling \code{exit()} with
+    that value.
+  \item[\code{exit(status)}] The C/C++ library first runs clean-up: it
+    calls \code{atexit} handlers, destroys global objects and
+    \textbf{flushes and closes the stdio streams} (\code{std::cout},
+    \code{std::cin}), then asks the kernel to end the process.
+  \item[\code{_exit(status)}] A direct system call. It ends the process
+    \emph{immediately}, with none of the library clean-up. The kernel still
+    closes every file descriptor and frees all memory.
+\end{description}
+
+\begin{osbox}[why the client uses \texttt{\_exit()}]
+  When the server shuts down, the client's \emph{receiver} thread must end
+  the whole process, but the \emph{main} thread is blocked inside
+  \code{getline(std::cin, ...)}, holding the internal lock of
+  \code{std::cin}. If the receiver called \code{exit()}, the library
+  clean-up would try to flush \code{std::cin}, wait for that same lock,
+  and hang until the user pressed Enter. We saw exactly this in testing.
+  \code{_exit()} skips the clean-up, so it cannot hang
+  (\fn{endProcess} in \file{client.cpp}).
+\end{osbox}
+
+The \emph{exit status} is also used: when the server rejects the username,
+the client ends with \code{exit(1)} (failure); a normal \code{shutdown}
+ends with status 0.
+
+\subsection{Zombies and reaping}
+
+When a child \emph{process} ends, the kernel keeps a small record of it
+(its exit status) until the parent collects it with \fn{wait} or
+\fn{waitpid}. Until then the child is a \textbf{zombie}. Threads have the
+same idea: a \code{std::thread} that has finished but has not been
+\code{join()}ed still holds its stack and kernel bookkeeping.
+\fn{join} is the thread version of \fn{waitpid}. Our server reaps
+finished client threads every time round its main loop
+(\fn{reapFinishedThreads}, Section~\ref{sec:reap}), so a long-running
+server does not slowly fill up with ``zombie threads''.
+
+\subsection{Job control: Ctrl+C, Ctrl+Z and background processes}
+
+The terminal driver turns some keys into signals sent to the
+\emph{foreground process group}: Ctrl+C sends \code{SIGINT} (our server
+shuts down gracefully, Section~\ref{sec:signals}); Ctrl+Z sends
+\code{SIGTSTP}, which \emph{stops} (pauses) the process. A paused client
+stops reading its socket, which is exactly the ``stuck client'' case our
+server must survive (Section~\ref{sec:stuck}). A process started in the
+background with \texttt{\&} that tries to read the keyboard is stopped by
+\code{SIGTTIN}; that is why the server must be run in the foreground (it
+reads the \code{quit} command from the keyboard).
+
+% =====================================================================
+\section{Concurrency and threading}
+\label{sec:threads}
+
+\subsection{Threads versus processes}
+
+A \textbf{thread} is a separate flow of execution \emph{inside} a process.
+All threads of a process share the same address space (globals, heap,
+open file descriptors), but each has its own \textbf{stack}, its own
+registers and program counter, and its own \textbf{signal mask}. On Linux,
+\code{std::thread} is implemented with \fn{pthread_create}, which uses the
+\fn{clone} system call; every thread is scheduled by the kernel on its own
+(the ``1:1'' threading model).
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lXX}
+\toprule
+ & \textbf{Separate processes} & \textbf{Threads of one process} \\ \midrule
+Memory & Separate address spaces & Shared address space \\
+Communication & Needs IPC (sockets, pipes, \ldots) & Just use the same variables (with locks!) \\
+A crash & Only that process dies & The whole process dies \\
+Cost to create & Higher (new address space) & Lower \\
+In our project & server $\leftrightarrow$ clients & client threads inside the server; the 2 client threads \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Why the server is multi-threaded}
+
+The server must serve many clients \emph{at the same time}. Each client
+thread spends almost all of its life \textbf{blocked} in \fn{recv},
+waiting for that client to type something. A blocked thread uses no CPU:
+the kernel takes it off the run queue until data arrives. So one thread per
+client is simple \emph{and} cheap for a few dozen clients. With 5 clients
+the server has 6 threads.
+
+\subsection{Why the client is multi-threaded}
+
+The client must wait for \emph{two} things at once: the keyboard
+(\code{getline}) and the network (\fn{recv}). Both calls block. With one
+thread, while it waits for the keyboard it cannot print a message that
+arrives from the network. So the client has a main thread for the
+keyboard and a receiver thread for the network
+(Chapter~\ref{ch:client}).
+
+\subsection{The life of a thread}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=8mm and 16mm, font=\small,
+  st/.style={draw, rounded corners=8pt, minimum width=2.4cm, minimum height=0.9cm, align=center, fill=#1},
+  st/.default=white]
+  \node[st=thread1] (new) {created\\[-2pt]\scriptsize\ttfamily std::thread t(...)};
+  \node[st=thread1, right=of new] (ready) {ready /\\running};
+  \node[st=thread2, right=of ready] (blocked) {blocked\\[-2pt]\scriptsize recv, accept,\\[-3pt]\scriptsize lock, select};
+  \node[st=warnred!10, below=18mm of ready] (zombie) {finished\\[-2pt]\scriptsize not joined yet\\[-3pt]\scriptsize (``zombie'')};
+  \node[st=shared, left=of zombie] (gone) {joined\\[-2pt]\scriptsize resources freed};
+  \draw[arr] (new) -- (ready);
+  \draw[arr] (ready.north east) to[bend left=25] node[lbl, above]{waits for I/O or a lock} (blocked.north west);
+  \draw[arr] (blocked.south west) to[bend left=25] node[lbl, below]{data arrives / lock free} (ready.south east);
+  \draw[arr] (ready) -- node[lbl, left]{function returns} (zombie);
+  \draw[arr] (zombie) -- node[lbl, above]{\ttfamily join()} (gone);
+\end{tikzpicture}
+\caption{Thread states. Our server's main thread moves finished client threads from
+``finished'' to ``joined'' with \fn{reapFinishedThreads}.}
+\label{fig:threadstates}
+\end{figure}
+
+Two ways to finish with a \code{std::thread} object:
+\begin{itemize}
+  \item \code{join()}: wait until the thread ends, then release its
+    resources. The server does this for client threads.
+  \item \code{detach()}: let it run on its own; its resources are freed
+    automatically when it ends, but nobody can wait for it. The client
+    detaches its receiver thread, because the process always ends with
+    \code{exit}/\code{_exit}, which stops every thread anyway.
+\end{itemize}
+
+\begin{osbox}[threads and memory]
+  Each thread gets its own stack: by default 8\,MB of \emph{virtual}
+  address space (see \code{ulimit -s}). Thanks to virtual memory, only the
+  pages the thread actually touches use physical RAM, so 100 idle threads
+  cost far less than 800\,MB. But the address space stays reserved until
+  the thread is joined; that is the resource a ``zombie thread'' wastes.
+\end{osbox}
+
+% =====================================================================
+\section{Synchronization}
+\label{sec:sync}
+
+\subsection{Race conditions and critical sections}
+
+A \textbf{race condition} happens when the result depends on the exact
+order in which threads run. All our client threads share:
+\begin{itemize}
+  \item the \code{onlineUsers} map (who is online),
+  \item the \code{messages} vector and \file{messages.txt},
+  \item every client socket (several threads may write to bob's socket),
+  \item the server console (\code{std::cout}).
+\end{itemize}
+
+Three typical races we must prevent:
+
+\begin{enumerate}
+  \item \textbf{Corrupting a data structure.} \code{messages.push_back(m)}
+    may reallocate the vector's memory. If two threads do it at once, one
+    can write into memory the other has just freed: lost messages or a
+    crash.
+  \item \textbf{Check-then-act.} ``Is alice online? No? Then add her.''
+    If two threads both check before either adds, \emph{both} logins
+    succeed. The check and the action must happen as one indivisible step.
+  \item \textbf{Interleaved output.} If two threads write lines to bob's
+    socket at the same time, the bytes can mix: \code{MSG alMSG carol
+    hiice hello}.
+\end{enumerate}
+
+A \textbf{critical section} is a piece of code that touches shared data
+and must not be run by two threads at once. A correct solution needs
+\emph{mutual exclusion} (only one thread inside), \emph{progress} (if no
+one is inside, a waiting thread can enter) and \emph{bounded waiting} (no
+thread waits forever).
+
+\subsection{Mutexes and \texttt{lock\_guard}}
+
+A \textbf{mutex} (mutual-exclusion lock) has two operations: \code{lock()}
+waits until the mutex is free and takes it; \code{unlock()} releases it.
+On Linux, \code{std::mutex} is a \code{pthread_mutex_t}, built on the
+\fn{futex} system call: an uncontended lock is a single atomic
+instruction, and only a thread that must wait asks the kernel to put it to
+sleep.
+
+We never call \code{lock()}/\code{unlock()} by hand. We write:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+{
+    std::lock_guard<std::mutex> lock(onlineMutex);   // lock() here
+    ... critical section ...
+}                                                    // unlock() here, automatically
+\end{lstlisting}
+
+\code{lock_guard} locks in its constructor and unlocks in its destructor
+(the C++ idiom called RAII). The unlock happens even on an early
+\code{return}, so a lock can never be forgotten. We often open an extra
+pair of braces \texttt{\{ \}} just to make the critical section as short as
+possible.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{>{\ttfamily}lX}
+\toprule
+\textrm{\textbf{Lock}} & \textbf{What it protects} \\ \midrule
+storageMutex & the \code{messages} vector and \file{messages.txt} (\file{storage.cpp}) \\
+onlineMutex & the \code{onlineUsers} map (\file{commands.cpp}) \\
+Connection::writeMutex & writing to \emph{one} client socket, one mutex per client (\file{commands.h}) \\
+logMutex & the server console (\file{commands.cpp}) \\
+connMutex & the set of open connections, used at shutdown (\file{server.cpp}) \\
+finishedMutex & the list of finished threads waiting to be joined (\file{server.cpp}) \\
+printMutex & the client's screen, shared by its two threads (\file{client.cpp}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Atomic variables and \texttt{volatile sig\_atomic\_t}}
+
+Not every shared variable needs a mutex. For a single flag:
+
+\begin{itemize}
+  \item \code{std::atomic<bool> quitting} (\file{client.cpp}) is written
+    by the main thread and read by the receiver thread. \code{std::atomic}
+    makes each read and write indivisible and visible to the other thread.
+  \item \code{volatile sig_atomic_t stopRequested} (\file{server.cpp}) is
+    written by a \emph{signal handler}. That is the one type the C and C++
+    standards guarantee can safely be written from a handler
+    (Section~\ref{sec:signals}).
+\end{itemize}
+
+\subsection{Data that needs no lock}
+
+\code{validUsers} (the names from \file{users.txt}) is filled once in
+\fn{initStorage}, \emph{before any client thread exists}, and is only read
+afterwards. Many threads reading the same unchanging data is always safe,
+so \fn{isValidUser} takes no lock. This is the easy special case of the
+readers--writers problem: no writers at all.
+
+\subsection{Monitors}
+
+Look at how \file{storage.cpp} is organised: the shared data
+(\code{messages}) is \code{static}, so no other file can touch it, and every
+public function locks \code{storageMutex} first. That is exactly the idea
+of a \textbf{monitor}: shared data that can only be reached through
+procedures that guarantee mutual exclusion. Callers cannot get the locking
+wrong because they never see the lock.
+
+\subsection{Deadlock}
+
+A \textbf{deadlock} is a set of threads that wait for each other forever.
+Four conditions must \emph{all} hold for a deadlock (the Coffman
+conditions):
+
+\begin{enumerate}
+  \item \textbf{Mutual exclusion}: a resource is held by one thread at a time.
+  \item \textbf{Hold and wait}: a thread holds one lock while waiting for another.
+  \item \textbf{No preemption}: a lock cannot be taken away from a thread.
+  \item \textbf{Circular wait}: there is a cycle $T_1 \rightarrow T_2
+    \rightarrow \cdots \rightarrow T_1$ where each thread waits for a lock
+    held by the next.
+\end{enumerate}
+
+Mutexes always have conditions 1--3, so we prevent deadlock by making
+\textbf{circular wait impossible}: all locks are taken in one fixed global
+order (Chapter~\ref{ch:concurrency} gives the order and the proof). We also
+avoid three subtler deadlocks:
+
+\begin{itemize}
+  \item \textbf{Self-deadlock}: \code{std::mutex} is not recursive. A
+    thread that locks a mutex it already holds waits for itself forever.
+    \fn{handleLogin} already holds the connection's write lock, so it
+    calls \fn{sendWhileLocked} instead of \fn{sendTo}.
+  \item \textbf{Deadlock with a signal handler}: a handler that tried to
+    lock a mutex could interrupt a thread that already holds it. Our
+    handler only sets a flag.
+  \item \textbf{Deadlock with \texttt{join()}}: if the main thread joined
+    a client thread while holding \code{connMutex}, and that thread needed
+    \code{connMutex} to finish, both would wait forever. The main thread
+    releases every lock before joining.
+\end{itemize}
+
+\subsection{Semaphores, condition variables, and the bounded buffer}
+
+The specification mentions ``mutexes/semaphores''. A \textbf{semaphore}
+is a counter with two operations: \code{wait()} (decrement, block if it
+would go below zero) and \code{signal()} (increment, wake a waiter). A
+semaphore with initial value 1 behaves like a mutex; with value $N$ it
+admits $N$ threads at once. We only need mutual exclusion, so mutexes are
+the right tool here; a counting semaphore would be the natural way to
+\emph{limit} the number of concurrent clients (see the practice
+modifications, Chapter~\ref{ch:modifications}). We also need no
+condition variables, because no thread waits for a condition on shared
+data. Our threads wait for \emph{I/O}, and the kernel does that waiting.
+
+\begin{osbox}[the kernel solves a bounded-buffer problem for us]
+  Every TCP socket has a fixed-size \emph{send buffer} and \emph{receive
+  buffer} inside the kernel. When alice's thread writes to bob's socket,
+  it is a \textbf{producer}; bob's client reading it is the
+  \textbf{consumer}. If the buffer is full, \fn{send} blocks the producer;
+  if it is empty, \fn{recv} blocks the consumer. That is exactly the
+  classic bounded-buffer (producer--consumer) problem, solved inside the
+  kernel with its own locks and wait queues. It is also why a client that
+  stops reading can make a sender block, which our send timeout handles
+  (Section~\ref{sec:io}).
+\end{osbox}
+
+% =====================================================================
+\section{Inter-process communication (IPC)}
+\label{sec:ipc}
+
+\subsection{IPC mechanisms}
+
+Processes cannot see each other's memory, so they communicate through the
+kernel. The usual mechanisms are pipes, named pipes (FIFOs), message
+queues, shared memory, signals, and \textbf{sockets}. We use sockets
+because they are the only mechanism on the list that also works
+\emph{between different machines}, which the demo needs (one student runs
+the server, the others connect from their laptops).
+
+\subsection{Sockets}
+
+A socket is a communication endpoint. To the program it is just a
+\textbf{file descriptor}, an integer index into the process's fd table,
+like an open file. Its type is chosen when it is created:
+
+\begin{itemize}
+  \item \textbf{Domain}: \code{AF_INET} (IPv4 network) for the real
+    program; \code{AF_UNIX} (local only) for the tests'
+    \fn{socketpair}.
+  \item \textbf{Type}: \code{SOCK_STREAM}, which over IPv4 means
+    \textbf{TCP}: connection-oriented, reliable (lost packets are resent),
+    ordered, and a \textbf{byte stream}.
+\end{itemize}
+
+\begin{ideabox}[TCP is a stream, not a list of messages]
+  TCP delivers \emph{bytes} in order, but it does not keep the boundaries
+  between \fn{send} calls. Two lines sent separately may arrive in one
+  \fn{recv}, and one line may arrive split across two. So the protocol
+  must mark where each message ends; ours ends every message with
+  \texttt{'\textbackslash n'}, and \fn{recvLine} reads up to that character.
+  This is called \emph{framing}.
+\end{ideabox}
+
+\subsection{The socket system calls}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small\ttfamily, node distance=3.5mm,
+  call/.style={draw, rounded corners=2pt, minimum width=3.3cm, fill=#1, align=center},
+  call/.default=thread1]
+  \node[font=\bfseries\rmfamily] (sh) {Server (main thread)};
+  \node[call, below=of sh] (s1) {socket()};
+  \node[call, below=of s1] (s2) {setsockopt(SO\_REUSEADDR)};
+  \node[call, below=of s2] (s3) {bind(port 5555)};
+  \node[call, below=of s3] (s4) {listen(16)};
+  \node[call, below=of s4] (s5) {select() / accept()};
+  \node[call=thread2, below=7mm of s5] (s6) {recv() / send()\\[-2pt]\rmfamily\scriptsize (client thread)};
+  \node[call=thread2, below=of s6] (s7) {shutdown() / close()};
+  \node[font=\bfseries\rmfamily, right=4.2cm of sh] (ch) {Client};
+  \node[call, below=of ch] (c1) {socket()};
+  \node[call, below=22mm of c1] (c2) {connect(IP, 5555)};
+  \node[call=thread2, below=7mm of c2] (c3) {send() / recv()\\[-2pt]\rmfamily\scriptsize (main / receiver thread)};
+  \node[call=thread2, below=of c3] (c4) {shutdown() / close()};
+  \foreach \a/\b in {s1/s2,s2/s3,s3/s4,s4/s5,s5/s6,s6/s7,c1/c2,c2/c3,c3/c4} \draw[arr] (\a) -- (\b);
+  \draw[arr, osblue, dashed] (c2.west) -- node[lbl, font=\scriptsize\rmfamily]{TCP 3-way handshake\\(done by the kernels)} (s5.east);
+  \draw[darr, osblue] (c3.west) -- node[lbl, font=\scriptsize\rmfamily]{protocol lines} (s6.east);
+\end{tikzpicture}
+\caption{The order of socket system calls on each side.}
+\label{fig:socketcalls}
+\end{figure}
+
+\begin{description}
+  \item[\fn{socket}] creates the endpoint and returns its fd.
+  \item[\fn{bind}] attaches the server's socket to a local address and
+    port. We bind to \code{INADDR_ANY} (``every network card of this
+    machine'') and port 5555.
+  \item[\fn{listen}] marks it as a \emph{listening} socket. The kernel now
+    completes TCP handshakes on its own and queues finished connections;
+    16 is the queue length (the \emph{backlog}).
+  \item[\fn{accept}] takes one finished connection from that queue and
+    returns a \emph{new} fd for talking to that client. The listening
+    socket keeps listening.
+  \item[\fn{connect}] (client) starts the handshake with the server.
+  \item[\fn{send}/\fn{recv}] copy bytes into the kernel's send buffer /
+    out of its receive buffer.
+  \item[\fn{shutdown}/\fn{close}] \fn{shutdown} ends the connection
+    (and wakes any thread blocked in \fn{recv} on it); \fn{close} frees
+    the fd.
+\end{description}
+
+\begin{osbox}[byte order]
+  Different CPUs store multi-byte numbers in different orders. The
+  network standard is big-endian (``network byte order''), while x86 is
+  little-endian. \code{htons} (``host to network short'') and
+  \code{htonl} convert port numbers and addresses before they go into a
+  \code{sockaddr_in}.
+\end{osbox}
+
+% =====================================================================
+\section{I/O management}
+\label{sec:io}
+
+\subsection{Blocking I/O, multiplexing, and our design}
+
+By default, socket calls are \textbf{blocking}: \fn{recv} puts the
+calling thread to sleep until data arrives; \fn{accept} sleeps until a
+client connects; \fn{send} sleeps while the send buffer is full. There are
+two classic ways to serve many clients concurrently:
+
+\begin{enumerate}
+  \item \textbf{One thread per connection, blocking I/O.} Each thread
+    blocks on its own socket. Simple code; each thread costs a stack.
+  \item \textbf{One thread, I/O multiplexing.} Make the sockets
+    non-blocking and use \fn{select}, \fn{poll} or \fn{epoll} to ask the
+    kernel ``which of these many fds are ready?'', then serve only those.
+    Scales to thousands of clients, but every command must be written as
+    a state machine that never blocks.
+\end{enumerate}
+
+Our server combines the two. Client sockets use model~1 (one thread each),
+which keeps the command code straightforward. The main thread uses
+\textbf{\fn{select}} (model~2) for the case where \emph{one} thread really
+must wait for several inputs at once: the listening socket (new clients)
+\emph{and} the keyboard (the \code{quit} command), with a timeout so it can
+also notice Ctrl+C and reap finished threads.
+
+\begin{ideabox}[what to say about ``non-blocking I/O or select'']
+  The specification asks for ``non-blocking I/O or select-based
+  multiplexing for concurrent client handling''. Be precise: we use
+  \fn{select} to multiplex the server's own inputs, and threads for
+  concurrency between clients. We bound every blocking call: \fn{select}
+  has a 1-second timeout, and every client socket has a 2-second send
+  timeout (\code{SO_SNDTIMEO}), so no single blocked call can freeze the
+  server. Section~\ref{sec:eventloop} sketches how the server would look as
+  a pure \fn{select} event loop.
+\end{ideabox}
+
+\subsection{How \texttt{select()} works}
+
+\fn{select} takes \emph{sets} of file descriptors (\code{fd_set}, a bitmap
+with one bit per fd) and blocks until at least one fd in the read set is
+readable, or the timeout expires. It then \emph{overwrites} the set so that
+only the ready fds are still marked. That is why our loop rebuilds the set
+with \code{FD_ZERO}/\code{FD_SET} every time round. The first argument is
+``highest fd + 1'', so the kernel knows how many bits to check. For a
+listening socket, ``readable'' means ``a connection is waiting, so
+\fn{accept} will not block''.
+
+\subsection{Flow control and the send timeout}
+\label{sec:stuck}
+
+TCP has \textbf{flow control}: a sender may not send more than the
+receiver has room for. If bob's client stops reading (for example its
+terminal is paused with Ctrl+Z), bob's receive buffer fills up, then the
+server's send buffer for bob fills up, and from then on \fn{send} to bob
+\emph{blocks}. Without protection, the server thread sending to bob would
+wait forever.
+
+We protect against this in two ways:
+\begin{itemize}
+  \item \textbf{One write lock per client} (\code{Connection::writeMutex}):
+    while one thread is stuck sending to bob, threads sending to anyone
+    else are unaffected.
+  \item \textbf{A send timeout}: every client socket gets
+    \code{SO_SNDTIMEO} = 2 seconds. A \fn{send} that cannot make progress
+    for that long returns $-1$ with \code{errno = EAGAIN}. The server then
+    shuts that client's socket down and treats it as disconnected.
+\end{itemize}
+
+\subsection{User-space buffering}
+
+Not all buffering is in the kernel. \code{std::cout} collects output in a
+user-space buffer and only makes a \fn{write} system call when the buffer
+is flushed. \code{std::endl} and \code{std::flush} force that flush; the
+client uses them so a message appears immediately even when the line does
+not end in a newline (the \code{"> "} prompt). Similarly, the terminal
+driver normally works in \emph{canonical mode}: the keyboard input is
+delivered to \code{getline} only when Enter is pressed.
+
+% =====================================================================
+\section{File system and persistence}
+\label{sec:files}
+
+\subsection{Files and file descriptors}
+
+\file{users.txt} and \file{messages.txt} are opened with
+\code{std::ifstream}/\code{std::ofstream}, which call \fn{open},
+\fn{read}, \fn{write} and \fn{close} underneath. Opening for writing uses
+the flags \code{O_WRONLY|O_CREAT|O_TRUNC} (create or empty the file);
+\code{std::ios::app} adds \textbf{\code{O_APPEND}}: the kernel moves to the
+end of the file before \emph{every} write, so appended data can never
+overwrite existing data.
+
+\subsection{The layers between \texttt{<<} and the disk}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small, node distance=5mm,
+  lay/.style={draw, rounded corners=2pt, minimum width=7.5cm, minimum height=0.8cm, align=center, fill=#1}]
+  \node[lay=thread1] (u) {\texttt{std::ofstream} buffer \quad\scriptsize(in our process's memory)};
+  \node[lay=thread2, below=of u] (k) {kernel \textbf{page cache} \quad\scriptsize(in RAM, shared by all processes)};
+  \node[lay=black!8, below=of k] (d) {disk};
+  \draw[arr] (u) -- node[right=2mm, font=\scriptsize]{flush / close() $\rightarrow$ \texttt{write()} system call} (k);
+  \draw[arr] (k) -- node[right=2mm, font=\scriptsize]{written back by the kernel within seconds, or at once by \texttt{fsync()}} (d);
+  \node[right=5mm of u, font=\scriptsize, align=left, text=warnred] {lost if the process\\crashes before close};
+  \node[right=5mm of k, font=\scriptsize, align=left, text=tipgreen!70!black] {survives a process crash;\\lost only on power failure};
+\end{tikzpicture}
+\caption{Where written data lives. Our storage functions close the file before
+returning, so every saved message has reached the page cache.}
+\label{fig:writepath}
+\end{figure}
+
+After \fn{saveMessage} returns, the message is in the kernel's page cache.
+If the \emph{server process} crashes or is killed with \code{kill -9}, the
+message is safe: the kernel still has it and will write it to disk. Only
+a power cut in the next few seconds could lose it, because we do not call
+\fn{fsync} (a deliberate simplicity trade-off, listed in
+Chapter~\ref{ch:questions}).
+
+\subsection{Crash-safe rewrites with \texttt{rename()}}
+
+Deleting a conversation or marking messages as read changes lines in the
+middle of the file, so the whole file must be rewritten. Writing over
+\file{messages.txt} directly would be dangerous: a crash halfway would
+leave a half-empty file. Instead, \fn{writeAllToDisk} writes the complete
+new contents to \file{messages.txt.tmp} and then calls
+\code{rename("messages.txt.tmp", "messages.txt")}.
+
+\begin{osbox}[atomic rename]
+  On POSIX file systems, \fn{rename} within one file system is
+  \textbf{atomic}: it just swaps which file the directory entry points
+  to. Any other process, or the server after a crash, sees either the
+  complete old file or the complete new file, never a mixture.
+\end{osbox}
+
+\subsection{Our storage design}
+
+\begin{itemize}
+  \item At start-up the whole file is read into a \code{std::vector} in
+    memory, then written back once (which also removes any half-written
+    line left by a crash).
+  \item Reads (\code{getmessages}) only look at the vector, so they are fast.
+  \item A new message is appended to the vector \emph{and} to the end of
+    the file (``write-through''): one short write, however big the
+    history is.
+  \item Deleting or marking as read changes the vector, then rewrites the
+    file via the temporary file and \fn{rename}.
+\end{itemize}
+
+% =====================================================================
+\section{Signal handling}
+\label{sec:signals}
+
+\subsection{What a signal is}
+
+A \textbf{signal} is a small asynchronous notification sent to a process,
+a kind of software interrupt. Signals come from the keyboard (the terminal
+driver sends \code{SIGINT} for Ctrl+C and \code{SIGTSTP} for Ctrl+Z), from
+other processes (\code{kill <pid>} sends \code{SIGTERM}), or from the
+kernel itself (\code{SIGPIPE} when writing to a closed connection). Each
+signal has a default action (terminate, ignore, stop, continue).
+A process can change the action for most signals: ignore it, or run a
+\textbf{handler} function. \code{SIGKILL} (\code{kill -9}) and
+\code{SIGSTOP} can never be caught or ignored.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{>{\ttfamily}l l X}
+\toprule
+\textrm{\textbf{Signal}} & \textbf{Sent by} & \textbf{Our server} \\ \midrule
+SIGINT & Ctrl+C & handler \fn{onSignal} $\rightarrow$ graceful shutdown \\
+SIGTERM & \code{kill <pid>} & same handler \\
+SIGPIPE & kernel, on writing to a closed socket & ignored (\code{SIG_IGN}); \code{MSG_NOSIGNAL} as well \\
+SIGKILL & \code{kill -9} & cannot be caught; clients see the connection close \\
+SIGTSTP & Ctrl+Z & default: stop the process \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{What a handler may do}
+
+A handler runs \emph{in the middle of whatever the thread was doing}, at
+any instruction, possibly while that thread holds a mutex or is inside
+\code{malloc}. So a handler may only call \textbf{async-signal-safe}
+functions, and must not lock mutexes, allocate memory or use
+\code{std::cout}. The standard safe pattern, which we use, is: the handler
+only sets a \code{volatile sig_atomic_t} flag, and normal code checks the
+flag and does the real work.
+
+\subsection{\texttt{sigaction()}, \texttt{EINTR} and \texttt{SA\_RESTART}}
+
+We install handlers with \fn{sigaction} (the POSIX interface; the older
+\fn{signal} behaves differently on different systems). When a signal
+interrupts a blocking system call, the call either returns $-1$ with
+\code{errno = EINTR}, or is automatically restarted if the handler was
+installed with \code{SA_RESTART}. We leave \code{SA_RESTART} off, so the
+main thread's \fn{select} returns at once when Ctrl+C is pressed.
+(\fn{select} is never restarted anyway.) \fn{sendLine} and
+\fn{recvLine} retry on \code{EINTR}, so an interrupted read or write is
+simply resumed.
+
+\subsection{Signals in a multi-threaded process}
+
+A signal sent to the \emph{process} (like Ctrl+C) is delivered to
+\emph{one} thread, any thread that does not block it. Every thread has its
+own \textbf{signal mask} (the set of signals it blocks), set with
+\fn{pthread_sigmask}, and a new thread starts with a copy of its creator's
+mask. Our server blocks \code{SIGINT} and \code{SIGTERM} while it creates
+each client thread, so client threads always block them and the kernel
+must deliver Ctrl+C to the \textbf{main thread}, interrupting its
+\fn{select} immediately (\fn{startClientThread},
+Section~\ref{sec:startthread}). The 1-second \fn{select} timeout is a
+second guarantee: even without the mask, the flag would be seen within a
+second.
+
+\subsection{\texttt{SIGPIPE}}
+
+Writing to a TCP socket whose other end has closed makes the kernel send
+\code{SIGPIPE}, whose default action \emph{terminates the process}. One
+client vanishing would kill the whole server. We prevent this twice: the
+server sets \code{SIGPIPE} to \code{SIG_IGN}, and \fn{sendLine} passes
+\code{MSG_NOSIGNAL} to \fn{send}, so the call just fails with
+\code{EPIPE} and we handle it like any other error.
+
+% =====================================================================
+\section{Summary: concept $\rightarrow$ code}
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.47\linewidth}>{\raggedright\arraybackslash}p{0.26\linewidth}}
+\caption{Every OS concept in the specification, and where to find it in the code.}\label{tab:concepts}\\
+\toprule
+\textbf{Concept} & \textbf{How the project uses it} & \textbf{Where} \\ \midrule
+\endfirsthead
+\toprule
+\textbf{Concept} & \textbf{How the project uses it} & \textbf{Where} \\ \midrule
+\endhead
+Processes & Server and each client are separate processes; kernel closes a dead process's sockets so the server notices; \code{exit} vs \code{_exit}; exit status. & \file{client.cpp} \fn{endProcess}; \fn{clientThread} \\
+Threads & One thread per client; client main + receiver threads; \code{join} vs \code{detach}; reaping finished threads. & \file{server.cpp}: \fn{startClientThread}, \fn{reapFinishedThreads}; \file{client.cpp} \code{main} \\
+Synchronization & 7 mutexes with \code{lock_guard}; atomic check-and-insert; fixed lock order prevents deadlock; \code{std::atomic}; immutable data needs no lock. & \file{commands.cpp} header; \file{storage.cpp}; Chapter~\ref{ch:concurrency} \\
+Reference counting & \code{shared_ptr<Connection>}: the socket is closed only when the last user drops it, so an fd number is never reused while still in use (like the kernel's reference count on open files). & \file{commands.h} \code{Connection} \\
+IPC & TCP sockets: \fn{socket}, \fn{bind}, \fn{listen}, \fn{accept}, \fn{connect}, \fn{send}, \fn{recv}; line framing; byte order. & \file{common.h}; \file{server.cpp} \code{main}; \file{client.cpp} \fn{connectAndLogin} \\
+I/O management & \fn{select} with timeout on listening socket + keyboard; \code{SO_SNDTIMEO}; flow control; stdio buffering. & \file{server.cpp} main loop; \code{Connection()} \\
+File system & Flat files; \code{O_APPEND}; temp file + atomic \fn{rename}; page cache. & \file{storage.cpp} \\
+Signals & \fn{sigaction} for SIGINT/SIGTERM, handler sets a flag; per-thread masks with \fn{pthread_sigmask}; SIGPIPE ignored; \code{EINTR} handling. & \file{server.cpp}; \file{common.h} \\
+\bottomrule
+\end{longtable}
+\end{center}

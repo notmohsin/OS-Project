@@ -1,0 +1,26 @@
+% flame-logo-placeholder.tex
+% A neutral, deliberately generic logo placeholder for the unofficial FLAME
+% Beamer theme. It is NOT the FLAME University logo or crest.
+% Build:  pdflatex flame-logo-placeholder.tex   (from the logos/ folder)
+% Swap in the real logo with  \flamelogo{<file>}  in your preamble.
+%
+% Copyright (C) 2026 Sheikh Mohsin -- LPPL 1.3c or later.
+\documentclass[tikz,border=0pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage[default]{sourcesanspro}
+\definecolor{placeholder}{HTML}{8A97A3}
+\begin{document}
+\begin{tikzpicture}[line join=round]
+  \draw[placeholder,dashed,dash pattern=on 2.2pt off 1.6pt,line width=0.7pt,rounded corners=2.5pt]
+    (0,0) rectangle (46mm,15mm);
+  % generic "image" pictogram: a frame, a sun and two hills
+  \begin{scope}[shift={(4mm,3.5mm)}]
+    \draw[placeholder,line width=0.7pt,rounded corners=1pt] (0,0) rectangle (10mm,8mm);
+    \fill[placeholder] (7.2mm,5.7mm) circle (1.1mm);
+    \fill[placeholder] (0.6mm,0.6mm) -- (3.6mm,4.4mm) -- (5.6mm,2.2mm) -- (6.8mm,3.4mm)
+                      -- (9.4mm,0.6mm) -- cycle;
+  \end{scope}
+  \node[anchor=west,text=placeholder,font=\sffamily\bfseries\large,inner sep=0pt]
+    at (17mm,7.5mm) {your logo here};
+\end{tikzpicture}
+\end{document}

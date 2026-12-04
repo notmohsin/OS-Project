@@ -1,0 +1,263 @@
+% =====================================================================
+\chapter{End-to-End Traces}
+\label{ch:traces}
+% =====================================================================
+
+This chapter follows each scenario of the demo through the code, function
+by function and system call by system call. If you can retell these traces
+from memory, you understand the project.
+
+% ---------------------------------------------------------------------
+\section{Server start-up}
+
+\begin{enumerate}
+  \item The shell \fn{fork}s and \fn{exec}s \file{./server}; \code{main}
+    starts in the only thread.
+  \item \fn{sigaction} installs \fn{onSignal} for \code{SIGINT} and
+    \code{SIGTERM}; \code{SIGPIPE} is set to ignore.
+  \item \fn{initStorage} reads \file{users.txt} into \code{validUsers},
+    \file{messages.txt} into \code{messages}, and writes the file back
+    cleanly.
+  \item \fn{socket}, \code{setsockopt}(\code{SO_REUSEADDR}), \code{bind}(port
+    5555), \code{listen}(16). The kernel now accepts TCP handshakes on port
+    5555 by itself.
+  \item ``Server listening on port 5555'' is logged, and the main loop
+    starts: reap (nothing yet), \fn{select} on \{listening socket,
+    keyboard\} with a 1-second timeout. With no activity, \fn{select}
+    returns 0 once per second and the loop goes round.
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{alice connects and logs in}
+
+\begin{enumerate}
+  \item alice types \code{connect 127.0.0.1 alice}. The client's
+    \code{main} calls \fn{connectAndLogin}: \fn{inet_pton}, \fn{socket},
+    \fn{connect}. The two kernels perform the TCP handshake; the
+    connection waits in the server's listen queue.
+  \item On the server, \fn{select} returns: the listening socket is
+    readable. \fn{accept} returns a new fd, say 4. ``New connection from
+    127.0.0.1'' is logged.
+  \item \code{make_shared<Connection>(4)} sets \code{SO_SNDTIMEO}; the
+    connection is added to \code{connections}; \fn{startClientThread}
+    creates a thread (with \code{SIGINT}/\code{SIGTERM} blocked) running
+    \fn{clientThread}. The main thread goes back to \fn{select}.
+  \item The client sends \code{LOGIN alice} and blocks in \fn{recvLine}
+    waiting for the first reply.
+  \item The new client thread's \fn{recvLine} returns \code{"LOGIN
+    alice"}; it calls \fn{handleLogin}:
+    \begin{enumerate}
+      \item the name is one word and in \file{users.txt};
+      \item lock alice's \code{writeMutex};
+      \item lock \code{onlineMutex}: alice is not online, so insert her,
+        and \fn{takeUnreadMessages} (locks \code{storageMutex}) returns
+        nothing; unlock;
+      \item send \code{OK Welcome, alice! ...}, log ``alice connected'',
+        send \code{INFO No unread messages.}; unlock alice's
+        \code{writeMutex}.
+    \end{enumerate}
+  \item The client reads \code{OK ...}, prints the welcome text, returns
+    the fd to \code{main}, which starts and detaches the receiver thread.
+    The receiver reads \code{INFO No unread messages.} and prints it.
+  \item From now on: the client's main thread waits in \code{getline}; its
+    receiver waits in \fn{recv}; the server's thread for alice waits in
+    \fn{recv}.
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{alice sends a message to bob, who is online}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth]
+  \foreach \x/\name/\col in {0/alice's client/thread1, 3.8/server: alice's thread/thread2, 7.6/server: bob's thread/thread2, 11.2/bob's client/thread1} {
+    \node[draw, fill=\col, rounded corners=2pt, align=center, minimum width=3.0cm] at (\x,0) {\name};
+    \draw[black!40, dashed] (\x,-0.4) -- (\x,-8.3);
+  }
+  \draw[->, thick, osblue] (0,-1.0) -- node[lbl, above]{\ttfamily SEND bob hi} (3.8,-1.3);
+  \node[draw, fill=white, font=\scriptsize, align=left, anchor=west] at (3.95,-2.3) {%
+    lock \texttt{onlineMutex}\\ find bob $\rightarrow$ copy his \texttt{ConnPtr}\\ \texttt{saveMessage(unread=0)}\\ \quad (\texttt{storageMutex}, append)\\ unlock \texttt{onlineMutex}};
+  \draw[->, thick, tipgreen!70!black] (3.8,-3.7) -- node[lbl, above, pos=0.7]{\ttfamily MSG alice hi \rmfamily(bob's writeMutex)} (11.2,-4.2);
+  \node[font=\scriptsize, align=center, fill=white] at (11.2,-4.75) {prints ``Message from\\alice: hi''};
+  \draw[->, thick, tipgreen!70!black] (3.8,-5.6) -- node[lbl, above]{\ttfamily OK Message delivered to bob.} (0,-6.0);
+  \node[font=\scriptsize, align=center, fill=white] at (0,-6.5) {prints the\\confirmation};
+  \node[font=\scriptsize, align=center, text=black!60, fill=white] at (7.6,-6.4) {blocked in \texttt{recv()}\\the whole time:\\not involved};
+  \node[draw, fill=white, font=\scriptsize, anchor=west] at (3.95,-7.0) {log ``alice -> bob: hi''};
+\end{tikzpicture}
+\caption{Live delivery. Note that bob's \emph{server} thread does nothing: alice's thread
+writes directly to bob's socket.}
+\label{fig:seqsend}
+\end{figure}
+
+\begin{enumerate}
+  \item alice types \code{sendmessage bob hi}; the client's main thread
+    sends \code{SEND bob hi} and immediately waits for the next keyboard
+    line. It does \emph{not} wait for the reply.
+  \item The server thread for alice wakes in \fn{recvLine} and calls
+    \fn{handleCommand}, which takes the \code{SEND} branch.
+  \item Under \code{onlineMutex}: bob is found, his \code{ConnPtr} is copied
+    (reference count +1), and \fn{saveMessage} appends
+    \code{alice|bob|0|hi} to memory and \file{messages.txt} under
+    \code{storageMutex}. Unlock.
+  \item \code{sendTo}(bob, \code{"MSG alice hi"}): lock bob's
+    \code{writeMutex}, \fn{send}, unlock.
+  \item bob's receiver thread wakes in \fn{recvLine}, sees \code{MSG}, and
+    prints \code{Message from alice: hi} under \code{printMutex}, then
+    redraws bob's prompt.
+  \item \code{sendTo}(alice, \code{"OK Message delivered to bob."}); alice's
+    receiver thread prints it.
+  \item The branch ends; the copied \code{ConnPtr} is destroyed (reference
+    count $-1$).
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{alice sends to frank, who is offline; frank logs in later}
+
+\begin{enumerate}
+  \item \code{SEND frank see you later}: under \code{onlineMutex}, frank is
+    not found, so \fn{saveMessage} stores \code{alice|frank|1|see you later}
+    with \code{unread=1}.
+  \item alice is told \code{OK frank is offline. Message will be delivered
+    at their next login.}
+  \item (The server may even be restarted now: the line is in
+    \file{messages.txt} and is loaded again by \fn{initStorage}.)
+  \item Later frank logs in. In \fn{handleLogin}, under \code{onlineMutex},
+    \code{takeUnreadMessages}(\code{"frank"}) finds the message, sets its flag
+    to 0, rewrites \file{messages.txt} (via the temp file and \fn{rename}),
+    and returns it.
+  \item frank receives \code{OK Welcome...}, \code{INFO You have 1 unread
+    message(s):}, \code{MSG alice see you later}; his client prints
+    \code{Message from alice: see you later}.
+  \item If frank logs in again, the flag is 0, so the message is not
+    shown again (it is still in \code{getmessages alice}).
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{History: \texttt{getmessages} and \texttt{deletemessages}}
+
+\begin{enumerate}
+  \item \code{getmessages bob} $\rightarrow$ \code{GET bob}. The server
+    checks bob is a valid user, calls \code{getConversation(alice, bob)}
+    which copies the matching messages under \code{storageMutex}, then,
+    without that lock, sends the header, one line
+    \code{INFO alice -> bob: ...} per message, and \code{INFO --- end ---}.
+  \item \code{deletemessages bob} $\rightarrow$ \code{DELETE bob}.
+    \fn{deleteConversation} keeps all other messages, rewrites the file,
+    and returns the count; alice gets \code{OK Deleted N message(s) with
+    bob.} The conversation is gone for bob as well.
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{The user types \texttt{shutdown}}
+
+\begin{enumerate}
+  \item The client's main thread sets \code{quitting = true}, sends
+    \code{QUIT}, calls \fn{shutdown} and \fn{close} on the socket, prints
+    ``Disconnected. Goodbye!'' and returns from \code{main}: the process
+    ends, and its receiver thread with it.
+  \item On the server, \fn{handleCommand} returns \code{false} for
+    \code{QUIT} (its \code{OK Goodbye!} reply may arrive after the client
+    has closed; the send just fails harmlessly). The loop in
+    \fn{clientThread} ends.
+  \item \fn{logoutUser} removes the user from \code{onlineUsers} and logs
+    ``alice disconnected''. The thread removes the connection from
+    \code{connections}, drops its \code{ConnPtr} (the socket is closed), and
+    adds its id to \code{finishedThreads}.
+  \item Within a second, the main loop's \fn{reapFinishedThreads} joins
+    the thread and erases it from the map.
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{A client crashes (\texttt{kill -9}, closed terminal, Ctrl+C)}
+
+\begin{enumerate}
+  \item The client process dies without sending anything.
+  \item The kernel closes all its file descriptors, including the socket,
+    and the server's kernel receives the TCP FIN (end of stream).
+  \item The server's client thread, blocked in \fn{recv}, gets 0;
+    \fn{recvLine} returns \code{false}; the loop ends.
+  \item From here on it is identical to the \code{shutdown} case:
+    \fn{logoutUser}, clean-up, reaping.
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{The server is stopped with Ctrl+C}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth]
+  \foreach \x/\name/\col in {0/server main thread/thread1, 4.2/client thread (bob)/thread2, 8.4/bob's client process/thread1} {
+    \node[draw, fill=\col, rounded corners=2pt, align=center, minimum width=3.4cm] at (\x,0) {\name};
+    \draw[black!40, dashed] (\x,-0.4) -- (\x,-7.6);
+  }
+  \node[draw=warnred, fill=warnred!8, font=\scriptsize, align=center] at (0,-1.1) {Ctrl+C $\rightarrow$ \texttt{SIGINT}\\ \texttt{onSignal}: flag = 1\\ \texttt{select} returns \texttt{EINTR}};
+  \node[draw, fill=white, font=\scriptsize, align=center] at (0,-2.5) {close listening socket\\ copy \texttt{connections}};
+  \draw[->, thick, osblue] (0,-3.3) -- node[lbl, above, pos=0.75]{\ttfamily SHUTDOWN Server shutting down...} (8.4,-3.6);
+  \draw[->, thick, warnred] (0,-4.2) -- node[lbl, above]{\ttfamily shutdown(fd)} (4.2,-4.4);
+  \node[draw, fill=white, font=\scriptsize, align=center] at (4.2,-5.3) {\texttt{recv} returns 0\\ \texttt{logoutUser(bob)}\\ clean up, finish};
+  \node[font=\scriptsize, align=center, fill=white] at (8.4,-4.5) {prints message and\\``Disconnected.''\\ \texttt{\_exit(0)}};
+  \draw[->, thick, black!60] (4.2,-6.2) -- node[lbl, above]{thread ends} (0,-6.5);
+  \node[draw, fill=white, font=\scriptsize, align=center] at (0,-7.1) {\texttt{join()} all; ``Bye!''};
+\end{tikzpicture}
+\caption{Graceful shutdown.}
+\label{fig:seqshutdown}
+\end{figure}
+
+\begin{enumerate}
+  \item The terminal sends \code{SIGINT} to the server process. Client
+    threads block it, so it is delivered to the main thread, which is
+    usually inside \fn{select}.
+  \item \fn{onSignal} sets \code{stopRequested = 1} and returns.
+    \fn{select} returns $-1$ (\code{EINTR}); the loop's \code{continue}
+    re-tests the condition and exits the loop.
+  \item ``Shutting down. Notifying all clients...''; the listening socket
+    is closed.
+  \item The list of connections is copied under \code{connMutex}. For each:
+    \fn{sendTo} \code{SHUTDOWN Server shutting down...}, then
+    \code{shutdown(fd, SHUT_RDWR)}.
+  \item Each client's receiver thread prints the message and
+    ``Disconnected.'' and calls \fn{endProcess} $\rightarrow$ \code{_exit(0)}.
+  \item Each server client thread's \fn{recv} returns 0 because of the
+    \fn{shutdown}; it logs the user out (``bob disconnected'') and finishes.
+  \item The main thread joins every thread, logs ``All clients
+    disconnected. Messages are saved in messages.txt. Bye!'', and returns.
+\end{enumerate}
+
+Typing \code{quit} in the server window or running \code{kill <pid>}
+(\code{SIGTERM}) follows exactly the same path from step 2.
+
+% ---------------------------------------------------------------------
+\section{The server crashes (\texttt{kill -9})}
+
+\begin{enumerate}
+  \item \code{SIGKILL} cannot be caught: the server process ends at once,
+    no handler runs, no \code{SHUTDOWN} is sent.
+  \item The kernel closes every socket of the dead process; each client's
+    receiver thread gets 0 from \fn{recv}.
+  \item \code{quitting} is false, so each client prints ``Lost connection
+    to the server.'' and ends via \fn{endProcess}.
+  \item No saved message is lost: every save already reached the kernel's
+    page cache (Section~\ref{sec:files}), which belongs to the kernel, not
+    to the dead process. On restart, \fn{initStorage} loads everything.
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{A client stops reading (paused with Ctrl+Z)}
+
+\begin{enumerate}
+  \item bob presses Ctrl+Z: \code{SIGTSTP} stops his client process. His
+    socket stays open, but nobody reads it.
+  \item Messages to bob are still accepted: they fill bob's kernel receive
+    buffer and the server's send buffer for bob (together typically
+    hundreds of kilobytes, so a normal chat never fills them).
+  \item If someone floods bob until both buffers are full, the sender's
+    \fn{send} blocks, holding only \emph{bob's} \code{writeMutex}. Everyone
+    else keeps chatting normally.
+  \item After 2 seconds with no progress, \fn{send} fails with
+    \code{EAGAIN}; \fn{sendWhileLocked} calls \fn{shutdown} on bob's
+    socket. The sender is told \code{ERR Could not deliver to bob}.
+  \item bob's server thread wakes from \fn{recv} with end-of-file, logs him
+    out, and finishes. When bob is resumed (\code{fg}), his client reads
+    what was buffered, then sees the connection closed and prints ``Lost
+    connection to the server.''
+\end{enumerate}

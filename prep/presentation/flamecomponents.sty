@@ -1,0 +1,265 @@
+%% flamecomponents.sty
+%% Reusable slide components for the unofficial FLAME University Beamer theme.
+%% Loaded automatically by \usetheme{FLAME}; can be loaded on its own after
+%% \usecolortheme{FLAME}.
+%%
+%% Copyright (C) 2026 Sheikh Mohsin
+%% LPPL 1.3c or later (https://www.latex-project.org/lppl.txt).
+%%
+%% Contents
+%%   \flamehl{..} \flamekey{..}             inline emphasis
+%%   TikZ styles: flame box, flame pill, flame arrow, flame chevron
+%%                (short aliases box / pill / arr / chev if still free)
+%%   \kpi[<opts>]{<value>}{<label>}{<sublabel>}
+%%   \chevrons[<opts>]{<step>, <step>, ...}
+%%   takeaway environment, callout environment
+%%   \tldr[<label>]{<one sentence>}
+%%   \closingslide[<url>]{<message>}{<details>}
+%%   pgfplots cycle list `flame' (applied automatically if pgfplots is loaded)
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{flamecomponents}[2026/11/27 v1.0 FLAME (unofficial) slide components]
+
+\RequirePackage{etoolbox}
+\RequirePackage{pgfkeys}
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.symbols,shapes.misc,calc,fit,backgrounds}
+\RequirePackage[most]{tcolorbox}
+
+\providecommand\flamedisplayfont{\rmfamily}
+\providecommand\flame@titlemotif{true}
+
+% ===========================================================================
+% Inline emphasis
+% ===========================================================================
+\newcommand\flamehl[1]{\textcolor{flameAccentText}{\textbf{#1}}}
+\newcommand\flamekey[1]{\textcolor{flamePrimary}{\textbf{#1}}}
+
+% (All colours used below, including flameAccentStrong and flameOnAccent,
+%  are role tokens defined in beamercolorthemeFLAME.sty.)
+
+% ===========================================================================
+% TikZ styles (generalised from the box/pill/arr/chev styles)
+% ===========================================================================
+\tikzset{
+  flame box/.style={draw=flamePrimary,rounded corners=3pt,fill=flamePaper,
+    text=flameInk,align=center,font=\small,inner sep=4pt,line width=0.6pt},
+  flame pill/.style={rounded corners=8pt,fill=#1,text=flameOnStrong,
+    font=\small\bfseries,align=center,inner sep=5pt},
+  flame pill/.default=flameStrong,
+  flame arrow/.style={-{Stealth[length=2.4mm]},line width=0.8pt,draw=flamePrimary},
+  flame chevron/.style={signal,signal to=east,signal from=west,fill=#1,
+    text=flameOnStrong,font=\scriptsize\bfseries,minimum height=11mm,
+    align=center,inner sep=1.5pt,signal pointer angle=120},
+  flame chevron/.default=flameStrong,
+}
+\newcommand\flame@aliasstyle[2]{%
+  \pgfkeysifdefined{/tikz/#1/.@cmd}{}{\tikzset{#1/.style={#2}}}}
+\flame@aliasstyle{box}{flame box}
+\flame@aliasstyle{arr}{flame arrow}
+\pgfkeysifdefined{/tikz/pill/.@cmd}{}{%
+  \tikzset{pill/.style={flame pill=#1},pill/.default=flameStrong}}
+\pgfkeysifdefined{/tikz/chev/.@cmd}{}{%
+  \tikzset{chev/.style={flame chevron=#1,text width=13.5mm},chev/.default=flameStrong}}
+
+% ===========================================================================
+% KPI tile   \kpi[<colour> | color=..,width=..,height=..]{value}{label}{sublabel}
+% ===========================================================================
+\pgfkeys{
+  /flame/kpi/.is family, /flame/kpi,
+  color/.store in=\flame@kpi@color,
+  colour/.store in=\flame@kpi@color,
+  width/.store in=\flame@kpi@width,
+  height/.store in=\flame@kpi@height,
+  .unknown/.code={\edef\flame@kpi@color{\pgfkeyscurrentname}},% bare colour name
+}
+\newcommand\kpi[4][]{%
+  \begingroup
+  \def\flame@kpi@color{flameAccent}\def\flame@kpi@width{30mm}\def\flame@kpi@height{19mm}%
+  \pgfkeys{/flame/kpi,#1}%
+  \begin{tikzpicture}[baseline=(k.north)]
+    \node[fill=flameSurface,inner sep=0pt,minimum width=\flame@kpi@width,
+          minimum height=\flame@kpi@height,anchor=north west] (k) at (0,0) {};
+    \fill[\flame@kpi@color] (k.north west) rectangle ([yshift=-1.6pt]k.north east);
+    \node[anchor=north west,inner sep=0pt,align=left,text width=\flame@kpi@width-5mm]
+      at ([xshift=2.5mm,yshift=-3mm]k.north west)
+      {{\color{\flame@kpi@color}\flamedisplayfont\fontsize{20}{21}\selectfont #2\par}%
+       \vskip 1.2mm
+       \hyphenpenalty=10000\exhyphenpenalty=10000
+       {\color{flameInk}\footnotesize\bfseries #3\par}%
+       {\color{flameMuted}\scriptsize #4\par}};
+  \end{tikzpicture}%
+  \endgroup}
+
+% ===========================================================================
+% Chevron process  \chevrons[highlight=<n>,height=..]{Step one, Step two, ...}
+%   - steps are a comma list; use \\ for line breaks inside a step
+%   - highlight=<n> marks the current step; later steps fade
+% ===========================================================================
+\pgfkeys{
+  /flame/chevrons/.is family, /flame/chevrons,
+  highlight/.store in=\flame@chev@hl,
+  height/.store in=\flame@chev@height,
+  gap/.store in=\flame@chev@gap,
+  width/.store in=\flame@chev@total,
+}
+\newcount\flame@chev@n
+\newlength\flame@chev@w
+\newlength\flame@chev@tw
+\newcommand\chevrons[2][]{%
+  \begingroup
+  \def\flame@chev@hl{0}\def\flame@chev@height{11mm}\def\flame@chev@gap{0.8mm}%
+  \def\flame@chev@total{\linewidth}%
+  \pgfkeys{/flame/chevrons,#1}%
+  \flame@chev@n=0\relax
+  \foreach \s in {#2}{\global\advance\flame@chev@n by 1\relax}%
+  \pgfmathsetlength\flame@chev@w{(\flame@chev@total-(\the\flame@chev@n-1)*\flame@chev@gap)/\the\flame@chev@n}%
+  % narrow steps get a smaller label size so single long words still fit
+  \ifdim\flame@chev@w<19mm \def\flame@chev@font{\tiny\bfseries}\else\def\flame@chev@font{\scriptsize\bfseries}\fi
+  % the east point and the west notch each add depth = h/2 * tan(25deg) for a
+  % 130-degree pointer; the label gets what is left of the slot
+  \pgfmathsetlength\flame@chev@tw{\flame@chev@w-2*(\flame@chev@height/2)*tan(25)-2*1.5pt-0.6mm}%
+  \begin{tikzpicture}
+    \foreach \s [count=\i] in {#2}{%
+      \ifnum\flame@chev@hl=0
+        \def\flame@f{flameStrong}\def\flame@t{flameOnStrong}%
+      \else\ifnum\i<\flame@chev@hl
+        \def\flame@f{flameStrong}\def\flame@t{flameOnStrong}%
+      \else\ifnum\i=\flame@chev@hl
+        \def\flame@f{flameAccentStrong}\def\flame@t{flameOnAccent}%
+      \else
+        \def\flame@f{flameSurface}\def\flame@t{flameMuted}%
+      \fi\fi\fi
+      \node[flame chevron=\flame@f,text=\flame@t,minimum width=\flame@chev@w,
+            text width=\flame@chev@tw,signal pointer angle=130,minimum height=\flame@chev@height,font=\flame@chev@font,
+            anchor=west] at ({(\i-1)*(\flame@chev@w+\flame@chev@gap)},0) {\s};
+    }
+  \end{tikzpicture}%
+  \endgroup}
+
+% ===========================================================================
+% Takeaway box    \begin{takeaway}[<label>] ... \end{takeaway}
+% ===========================================================================
+\newtcolorbox{takeaway}[1][Takeaway]{
+  enhanced, arc=0pt, outer arc=0pt, boxrule=0pt,
+  colback=flameAccentSurface, colframe=flameAccentSurface, coltext=flameInk,
+  left=9pt, right=8pt, top=5pt, bottom=5pt, before skip=1.4ex, after skip=1.4ex,
+  halign=flush left,
+  fontupper=\normalsize,
+  underlay={\shade[bottom color=flameEmberA,top color=flameEmberB]
+    (frame.south west) rectangle ([xshift=2.6pt]frame.north west);},
+  before upper={{\color{flameAccentText}\bfseries #1.}\ },
+}
+
+% ===========================================================================
+% Callout (generalised tcolorbox callout)
+%   \begin{callout}[<colour>]{<title>} ... \end{callout}   (title may be empty)
+% ===========================================================================
+\newtcolorbox{callout}[2][flamePrimary]{
+  enhanced, arc=2pt, outer arc=2pt, boxrule=0.6pt,
+  colback=flameSurface, colframe=#1, coltext=flameInk,
+  left=5pt, right=5pt, top=3pt, bottom=3pt, before skip=1.2ex, after skip=1.2ex,
+  halign=flush left,
+  fontupper=\small,
+  before upper={\ifstrempty{#2}{}{{\color{#1}\bfseries #2}\ }},
+}
+
+% ===========================================================================
+% TL;DR slide     \tldr[<label>]{<one sentence>}
+% Inside a frame it typesets the block; outside it makes its own frame.
+% ===========================================================================
+\newcommand\flame@tldrbody[2]{%
+  \begin{minipage}{0.86\textwidth}
+    \raggedright
+    {\color{flameAccentText}\small\bfseries #1\par}
+    \vskip 3mm
+    {\color{flamePrimary}\flamedisplayfont\fontsize{24}{29}\selectfont #2\par}
+    \vskip 5mm
+    \begin{tikzpicture}
+      \shade[left color=flameEmberA,right color=flameEmberB] (0,0) rectangle (30mm,1.2pt);
+    \end{tikzpicture}
+  \end{minipage}}
+\newcommand\tldr[2][TL;DR]{%
+  \ifbeamer@inframe
+    \expandafter\@firstoftwo
+  \else
+    \expandafter\@secondoftwo
+  \fi
+  {\flame@tldrbody{#1}{#2}}%
+  {\begin{frame}[c,noframenumbering]\flame@tldrbody{#1}{#2}\end{frame}}}
+
+% ===========================================================================
+% Closing slide   \closingslide[<url>]{<message>}{<details>}
+% With a URL a QR code is drawn (qrcode package; falls back to the URL text).
+% ===========================================================================
+\IfFileExists{qrcode.sty}{\RequirePackage{qrcode}\def\flame@hasqr{1}}{\def\flame@hasqr{0}}
+\newcommand\flame@closingbody[3]{%
+  \ifdefstring{\flame@titlemotif}{true}{%
+    \begin{tikzpicture}[remember picture,overlay]\flame@contours\end{tikzpicture}}{}%
+  \begin{tikzpicture}[remember picture,overlay]
+    \node[anchor=north west,inner sep=0pt]
+      at ([xshift=12mm,yshift=-9mm]current page.north west) {\flame@insertlogo{9mm}};
+  \end{tikzpicture}%
+  \vbox to \paperheight{%
+    \vskip 0pt plus 1fill
+    \makebox[\linewidth][l]{\hskip-\flame@margin\hbox to \paperwidth{%
+      \hskip 12mm
+      \begin{minipage}[c]{\dimexpr\paperwidth-24mm-\ifx\relax#1\relax 0mm\else 40mm\fi\relax}
+        \raggedright
+        {\color{flamePrimary}\flamedisplayfont\fontsize{34}{38}\selectfont #2\par}
+        \vskip 4mm
+        \begin{tikzpicture}
+          \shade[left color=flameEmberA,right color=flameEmberB] (0,0) rectangle (22mm,1.1pt);
+        \end{tikzpicture}\par
+        \vskip 3mm
+        {\color{flameInk}\small #3\par}
+      \end{minipage}%
+      \ifx\relax#1\relax\else
+        \begin{minipage}[c]{34mm}
+          \centering
+          \ifnum\flame@hasqr=1
+            \tikz\node[fill=white,inner sep=2mm,rounded corners=2pt]
+              {\color{black}\qrcode[height=26mm]{#1}};\par
+          \fi
+          \vskip 1.5mm
+          {\color{flameMuted}\tiny\href{#1}{\nolinkurl{#1}}\par}
+        \end{minipage}%
+      \fi
+      \hss}}%
+    \vskip 0pt plus 1.4fill}}
+\newcommand\closingslide[3][]{%
+  \ifbeamer@inframe
+    \expandafter\@firstoftwo
+  \else
+    \expandafter\@secondoftwo
+  \fi
+  {\flame@closingbody{#1}{#2}{#3}}%
+  {\begin{frame}[plain,noframenumbering]\flame@closingbody{#1}{#2}{#3}\end{frame}}}
+
+% ===========================================================================
+% pgfplots integration (only if the document loads pgfplots)
+% ===========================================================================
+\AtBeginDocument{%
+  \@ifpackageloaded{pgfplots}{%
+    \pgfplotscreateplotcyclelist{flame}{%
+      {flamePrimary,mark=*,line width=1pt,mark options={fill=flamePrimary}},
+      {flameAccent,mark=square*,line width=1pt,mark options={fill=flameAccent}},
+      {flamePositive,mark=triangle*,line width=1pt,mark options={fill=flamePositive}},
+      {flameMuted,mark=diamond*,line width=1pt,mark options={fill=flameMuted}},
+      {flameEmberB,mark=pentagon*,line width=1pt,mark options={fill=flameEmberB}}}%
+    \pgfplotsset{
+      flame/.style={
+        cycle list name=flame,
+        axis line style={flameMuted},
+        every tick/.style={flameMuted},
+        tick label style={font=\scriptsize,text=flameMuted},
+        label style={font=\footnotesize,text=flameInk},
+        legend style={draw=none,fill=none,font=\scriptsize,text=flameInk},
+        grid style={flameRule,line width=0.3pt},
+        major grid style={flameRule},
+        axis lines*=left,
+      },
+      every axis/.append style={flame},
+    }%
+  }{}}
+
+\endinput

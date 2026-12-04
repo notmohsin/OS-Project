@@ -1,0 +1,399 @@
+% =====================================================================
+\chapter{\texttt{commands.h} / \texttt{commands.cpp}: Command Handling}
+\label{ch:commands}
+% =====================================================================
+
+This is where the server decides \emph{what to do} with each protocol line.
+It also owns two pieces of shared state, the list of online users and the
+per-client write locks, and it is where the most important
+synchronization decisions in the project are made. Read this chapter
+together with Chapter~\ref{ch:concurrency}.
+
+% ---------------------------------------------------------------------
+\section{\texttt{commands.h}}
+
+\subsection{The send timeout}
+
+\src{commands.h}{1}{25}
+
+\code{SEND_TIMEOUT_MS} is the longest time a single \fn{send} to one client
+may block. Why a client might block a sender at all is explained in
+Section~\ref{sec:stuck} (flow control); what happens when the timeout
+expires is in \fn{sendWhileLocked} below. Two seconds is far longer than
+any healthy client ever needs (a normal send completes in microseconds),
+yet short enough that a stuck client is noticed quickly.
+
+\subsection{\texttt{struct Connection}}
+\label{sec:connection}
+
+\src{commands.h}{27}{56}
+
+A \code{Connection} is the server's object for one connected socket. It
+exists from \fn{accept} until the last thread has finished with it.
+
+\begin{description}
+  \item[43] \code{fd}: the socket's file descriptor, returned by
+    \fn{accept}.
+  \item[44] \code{writeMutex}: \textbf{one mutex per client}. Any thread
+    that writes to this socket must hold it, so lines never interleave.
+    Because each client has its own, a thread stuck writing to bob only
+    blocks other writes \emph{to bob}.
+  \item[47] The constructor takes the fd and a send timeout (defaulting to
+    \code{SEND_TIMEOUT_MS}). \code{explicit} stops C++ from silently
+    converting a plain \code{int} into a \code{Connection}.
+  \item[48] The destructor closes the socket.
+  \item[52--53] \code{= delete} forbids copying. The object \emph{owns}
+    the fd; two copies would both call \fn{close} on the same number,
+    and the second close could close a \emph{different} socket that had
+    been given that number in between. (\code{std::mutex} cannot be copied
+    either, so the compiler would refuse anyway, but writing it out makes
+    the intent clear.)
+  \item[56] \code{ConnPtr} is shorthand for
+    \code{std::shared_ptr<Connection>}.
+\end{description}
+
+\begin{osbox}[reference counting, as the kernel does it]
+  A \code{std::shared_ptr} keeps a \emph{reference count}: how many
+  \code{shared_ptr}s currently point to the object. Copying one adds 1;
+  destroying one subtracts 1; when the count reaches 0 the object is
+  deleted, and here that runs \code{close(fd)}. The kernel manages open
+  files in exactly the same way: after \fn{fork} or \fn{dup}, several
+  descriptors refer to one open file, and the file is only really closed
+  when the last of them is closed.
+
+  Who holds a \code{ConnPtr}? The client's own thread; the
+  \code{connections} set in \file{server.cpp}; the \code{onlineUsers} map
+  while the user is logged in; and, briefly, any thread in the middle of
+  sending a chat message to this client. The socket stays open until
+  \emph{all} of them are done.
+\end{osbox}
+
+\begin{ideabox}[why closing must wait for the last user]
+  Linux always gives a new socket the \emph{lowest free} fd number. Suppose
+  alice's thread looked up bob's fd (say 7) and, a microsecond before it
+  sent, bob disconnected and his thread closed fd 7. A new client, carol,
+  connects and is given fd 7. Alice's thread now sends bob's message
+  \emph{to carol}. With \code{ConnPtr}, alice's thread holds a reference
+  while it sends, so fd 7 is not closed (and cannot be reused) until she
+  is done. Section~\ref{sec:race-fd} walks through this race.
+\end{ideabox}
+
+\subsection{The functions}
+
+\src{commands.h}{58}{82}
+
+These six functions are everything \file{server.cpp} needs. Note that
+\fn{handleCommand} returns a \code{bool} meaning ``keep the connection
+open?''; it is \code{false} only for \code{QUIT}.
+
+% ---------------------------------------------------------------------
+\section{\texttt{commands.cpp}: the header comment}
+
+\src{commands.cpp}{1}{39}
+
+\begin{itemize}
+  \item \textbf{Lines 5--11} are the recipe for adding a command: one
+    branch in the client, one branch here. Chapter~\ref{ch:modifications}
+    uses it several times.
+  \item \textbf{Lines 14--20} list every piece of shared data in this
+    file and the lock protecting it.
+  \item \textbf{Lines 22--38} are the \textbf{lock order}, the rule that
+    makes deadlock impossible. Chapter~\ref{ch:concurrency} examines every
+    code path against it. In short: whenever a thread holds several locks,
+    it acquired them in the order writeMutex $\rightarrow$
+    \code{onlineMutex} $\rightarrow$ \code{storageMutex} $\rightarrow$
+    \code{logMutex}, and it never holds two \code{writeMutex}es at once.
+\end{itemize}
+
+\section{Includes and file-level data}
+
+\src{commands.cpp}{41}{54}
+
+\begin{itemize}
+  \item \code{onlineUsers} maps a username to that user's
+    \code{Connection}. A \code{std::map} keeps its keys sorted, so
+    \code{getuserlist} comes out alphabetical for free. Each value is a
+    \code{ConnPtr}, so being in the map keeps the connection alive.
+  \item \code{onlineMutex} protects the map. Every read and every write of
+    \code{onlineUsers} happens while holding it.
+  \item \code{logMutex} protects \code{std::cout} so that two log lines
+    cannot be mixed character by character.
+  \item All three are \code{static}: invisible outside this file.
+\end{itemize}
+
+\section{The \texttt{Connection} constructor and destructor}
+
+\src{commands.cpp}{56}{69}
+
+\begin{description}
+  \item[60] The member initializer \code{: fd(socketFd)} stores the fd.
+  \item[61--63] A \code{timeval} holds seconds and microseconds; 2000\,ms
+    becomes 2\,s + 0\,\textmu s.
+  \item[64] \code{setsockopt(..., SO_SNDTIMEO, ...)} sets the send timeout
+    on this socket. From now on a \fn{send} on it that cannot make any
+    progress for that long returns $-1$ with \code{errno = EAGAIN}, instead
+    of blocking forever.
+  \item[67--69] When the last \code{ConnPtr} disappears, the socket is
+    closed. This is the \emph{only} place a client socket is ever closed
+    on the server.
+\end{description}
+
+Setting the timeout in the constructor, rather than in \file{server.cpp},
+means every \code{Connection}, including the fake ones the unit tests
+create, behaves the same. The tests can then check the timeout behaviour
+with the real code.
+
+\section{\texttt{logEvent()}}
+
+\src{commands.cpp}{71}{75}
+
+Every server console message goes through here. \code{std::endl} writes a
+newline \emph{and flushes}, so the event appears immediately even when the
+output is redirected to a file. \code{logMutex} is the last lock in the
+order, so \fn{logEvent} may be called while holding any other lock.
+
+\section{Sending: \texttt{sendWhileLocked()} and \texttt{sendTo()}}
+
+\src{commands.cpp}{77}{102}
+
+\paragraph{\fn{sendTo}} (lines 99--102) is how the server writes to a
+client: lock that client's \code{writeMutex}, send the line, unlock. Two
+threads sending to bob at the same moment are serialized, so bob always
+receives whole lines. Threads sending to \emph{different} clients lock
+different mutexes and do not wait for each other at all.
+
+\paragraph{\fn{sendWhileLocked}} (lines 86--90) does the actual send, and
+expects the caller to hold the lock already. It exists because
+\fn{handleLogin} needs to send several lines while holding the lock the
+whole time; calling \fn{sendTo} there would lock the same mutex twice
+(Section~\ref{sec:sync}, self-deadlock).
+
+\textbf{When a send fails} (line 88), the connection is in an unknown
+state: the client may be gone, or the timeout expired in the middle of a
+line, so the client may have received half of it. A half-sent line would
+corrupt everything after it, so the only safe thing is to end the
+connection. \code{shutdown(fd, SHUT_RDWR)} does that without closing the
+fd:
+\begin{itemize}
+  \item the client's own thread, blocked in \fn{recv}, wakes up with
+    end-of-file, leaves its loop and logs the user out (the normal
+    clean-up path);
+  \item every later \fn{send} to this socket fails immediately with
+    \code{EPIPE}, so no other thread waits on it again;
+  \item the fd stays valid until the last \code{ConnPtr} is gone, so the
+    fd-reuse race above cannot happen.
+\end{itemize}
+
+\begin{osbox}[bounded blocking]
+  A blocking call with no time limit, on a resource controlled by someone
+  else (a remote client), is a liability. The send timeout bounds it:
+  in the worst case a thread waits 2 seconds, then the misbehaving client
+  is disconnected. Combined with per-client locks, one stuck client can
+  delay only the threads that are trying to talk to \emph{that} client.
+\end{osbox}
+
+\section{\texttt{getOnlineUsers()} and \texttt{logoutUser()}}
+
+\src{commands.cpp}{104}{121}
+
+\begin{itemize}
+  \item \fn{getOnlineUsers} copies the names out under the lock and
+    returns the copy: the same ``copy, then use without the lock'' pattern
+    as \fn{getConversation}. Iterating a \code{std::map} visits keys in
+    sorted order.
+  \item \fn{logoutUser} erases the user inside an inner block, so
+    \code{onlineMutex} is released \emph{before} \fn{logEvent} runs. That
+    is not needed to avoid deadlock (\code{logMutex} is later in the order)
+    but keeps the critical section as short as possible. Erasing the map
+    entry also drops the map's \code{ConnPtr}.
+\end{itemize}
+
+% ---------------------------------------------------------------------
+\section{\texttt{handleLogin()}}
+\label{sec:handlelogin}
+
+\fn{handleLogin} is the most carefully synchronized function in the
+project. It has four steps.
+
+\subsection{Step 1: is the name acceptable?}
+
+\src{commands.cpp}{123}{136}
+
+\begin{itemize}
+  \item An empty name, or a name with a space, is rejected. Names must be
+    single words for the protocol to be unambiguous
+    (Chapter~\ref{ch:protocol}).
+  \item The name must appear in \file{users.txt}. Otherwise the client
+    gets \code{ERR Unknown user ...}; the client prints ``Login failed''
+    and exits, as the specification requires.
+  \item No lock is needed for these checks: \fn{isValidUser} reads data that
+    never changes.
+\end{itemize}
+
+\subsection{Step 2: take this connection's write lock}
+
+\src{commands.cpp}{138}{144}
+
+This lock is held until the very end of the function. It prevents a
+subtle race: the moment step~3 puts the new user into \code{onlineUsers},
+another thread can find them and send a chat message. If that \code{MSG}
+line went out before \code{OK Welcome}, the client, which treats its
+first reply as the answer to \code{LOGIN}, would decide the login had
+failed. While we hold the lock, any such \fn{sendTo} simply waits; it is
+sent right after our welcome and unread messages
+(Section~\ref{sec:race-welcome}).
+
+\subsection{Step 3: check, insert and collect, as one atomic step}
+
+\src{commands.cpp}{146}{164}
+
+\begin{description}
+  \item[158] Lock \code{onlineMutex}. We already hold the write lock
+    (level 1); \code{onlineMutex} is level 2, so the order is respected.
+  \item[159] Is the name already online?
+  \item[161] If not, insert it, \emph{under the same lock as the check}.
+  \item[162] And fetch its unread messages, still under \code{onlineMutex}.
+    \fn{takeUnreadMessages} locks \code{storageMutex} (level 3) inside.
+\end{description}
+
+\begin{ideabox}[two races closed by one critical section]
+  \textbf{Duplicate login.} Checking and inserting under one lock means
+  that if five clients log in as ``carol'' at the same moment, exactly one
+  finds the name missing and inserts it; the other four see it present.
+  If the check and the insert were separate locked steps, two of them
+  could both see ``not online'' and both insert.
+
+  \textbf{Lost offline message.} The \code{SEND} handler (below) looks up
+  the receiver \emph{and} saves the message under \code{onlineMutex} too.
+  So a \code{SEND} to this user happens either entirely before this block
+  (it saved the message as unread, and line 162 collects it) or entirely
+  after (it sees the user online and delivers live). Without this, a
+  message could be saved as ``unread'' a moment after line 162 ran, and the
+  user would not see it until their \emph{next} login
+  (Section~\ref{sec:race-offline}).
+\end{ideabox}
+
+\begin{warnbox}[the price]
+  \code{onlineMutex} is now held while \fn{takeUnreadMessages} and
+  \fn{saveMessage} touch the disk. During that short time, other logins
+  and \code{getuserlist} wait. With an append that takes microseconds,
+  this is a good trade for correctness, and it is a deliberate choice.
+\end{warnbox}
+
+\subsection{Step 4: reply}
+
+\src{commands.cpp}{166}{188}
+
+\begin{itemize}
+  \item Every send here uses \fn{sendWhileLocked}, because we already hold
+    the write lock (lines 166--168 explain why \fn{sendTo} would deadlock).
+  \item A duplicate login gets \code{ERR ... already logged in from
+    another client.} and the function returns \code{false}.
+  \item Otherwise: \code{OK Welcome}, a log line, then either
+    \code{INFO No unread messages.} or \code{INFO You have N unread
+    message(s):} followed by one \code{MSG} line per unread message, in
+    the order they were sent.
+  \item Line 188: the closing brace destroys \code{writeLock}, releasing
+    the lock. Any chat message that arrived for this user during the login
+    is now sent.
+\end{itemize}
+
+% ---------------------------------------------------------------------
+\section{\texttt{handleCommand()}}
+
+One function, one \code{if}/\code{else if} chain, one branch per command.
+\code{me} is the logged-in user who sent the command; it is passed in by
+\fn{clientThread}, so a client can never act as someone else.
+
+\subsection{Parsing}
+
+\src{commands.cpp}{190}{197}
+
+The first word is the command; \code{args} is the rest.
+
+\subsection{\texttt{SEND <user> <text>}}
+
+\src{commands.cpp}{198}{207}
+
+Split \code{args} into the receiver and the text (which keeps its inner
+spaces). Two errors are possible: a missing argument, or a receiver who is
+not in \file{users.txt}. Sending to a valid user who is offline is
+\emph{not} an error.
+
+\src{commands.cpp}{208}{218}
+
+\begin{description}
+  \item[211] \code{toConn} starts empty (\code{nullptr}).
+  \item[213] Lock \code{onlineMutex}.
+  \item[214--215] Look the receiver up. If they are online, \emph{copy}
+    their \code{ConnPtr}. This copy adds one to the reference count, so
+    their socket cannot be closed until \code{toConn} is destroyed at the
+    end of this branch.
+  \item[216--217] Save the message, still under \code{onlineMutex}:
+    unread if the receiver is offline, already read if they are online
+    (they are about to see it).
+  \item[218] Release \code{onlineMutex} before any network I/O.
+\end{description}
+
+\src{commands.cpp}{219}{233}
+
+\begin{itemize}
+  \item \textbf{Offline}: tell the sender the message will be delivered at
+    the receiver's next login.
+  \item \textbf{Online}: send \code{MSG <me> <text>} to the receiver
+    through \fn{sendTo} (their write lock). If that succeeds, confirm to
+    the sender. If it fails (the receiver vanished, or stopped reading),
+    tell the sender; the message is still in the history.
+  \item Log the event on the server console.
+\end{itemize}
+
+\begin{warnbox}[never send while holding \texttt{onlineMutex}]
+  \fn{sendTo} takes a write lock (level 1). Calling it while holding
+  \code{onlineMutex} (level 2) would go \emph{backwards} in the lock order,
+  and could deadlock against \fn{handleLogin}, which takes them in the
+  order 1 then 2. It would also make every login and \code{LIST} wait for a
+  network write that can take up to 2 seconds. Hence: copy the
+  \code{ConnPtr} under the lock, release, \emph{then} send.
+\end{warnbox}
+
+\subsection{\texttt{GET <user>}}
+
+\src{commands.cpp}{235}{254}
+
+Validate, fetch a \emph{copy} of the conversation (\fn{getConversation}
+locks \code{storageMutex} internally), then send a header line, one
+\code{INFO a -> b: text} line per message, and an end marker. The whole
+reply is many \fn{sendTo} calls; another thread's \code{MSG} could be sent
+to this client between two of them, which is harmless because every line
+is complete on its own.
+
+\subsection{\texttt{DELETE <user>}}
+
+\src{commands.cpp}{256}{267}
+
+Validate, delete (under \code{storageMutex}, inside
+\fn{deleteConversation}), report the count, and log it.
+
+\subsection{\texttt{LIST}}
+
+\src{commands.cpp}{269}{278}
+
+Get a sorted copy of the online names, join them with \code{", "}
+(\code{i > 0} puts the separator between names, not before the first),
+and send one \code{INFO} line with the count.
+
+\subsection{\texttt{QUIT} and unknown commands}
+
+\src{commands.cpp}{280}{292}
+
+\code{QUIT} replies \code{OK Goodbye!} and returns \code{false}, which makes
+\fn{clientThread} leave its loop and clean up. Anything else gets
+\code{ERR Unknown command}. Every other branch ends at line 291 and
+returns \code{true}: keep the connection open.
+
+\begin{tipbox}[adding a command during the demo]
+  Copy the \code{LIST} branch, change the keyword and the reply, and add a
+  matching branch in \file{client.cpp}. The client already prints
+  \code{OK}/\code{INFO}/\code{ERR} replies, so nothing else changes.
+  Chapter~\ref{ch:modifications} has tested examples.
+\end{tipbox}

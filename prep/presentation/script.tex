@@ -1,0 +1,217 @@
+% =====================================================================
+%  script.tex -- printable speaker script for the Group 3 talk
+%  One page per speaker, ~200 spoken words each (= about 1.5 minutes).
+%  Build: pdflatex script.tex (twice)
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[default,semibold]{sourcesanspro}
+\usepackage{caladea}
+\usepackage[margin=17mm,top=15mm,bottom=16mm]{geometry}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{tabularx,booktabs,enumitem,fancyhdr,tcolorbox}
+\usepackage{tikz}
+\usepackage{amssymb}
+
+\definecolor{fblue}{HTML}{0B3C6E}
+\definecolor{forange}{HTML}{E35205}
+\definecolor{fmuted}{HTML}{6B7280}
+
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{fmuted}OS project, Group 3: speaker script}
+\fancyhead[R]{\small\color{fmuted}\leftmark}
+\fancyfoot[C]{\small\color{fmuted}\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+
+\newcommand{\who}[2]{\newpage\markboth{#1}{}%
+  {\fontfamily{Caladea-TLF}\selectfont\Huge\color{fblue}#1}\hfill
+  {\large\color{forange}\textbf{#2}}\par\vspace{2pt}{\color{forange}\rule{\linewidth}{1.2pt}}\par\vspace{4pt}}
+% \slide{number}{title}{clock}
+\newcommand{\slide}[3]{\par\vspace{6pt}%
+  \tcbox[colback=fblue,colframe=fblue,coltext=white,size=small,on line,arc=2pt]{\small\textbf{Slide #1}}\
+  {\large\textbf{#2}}\hfill{\small\color{fmuted}#3}\par\vspace{1pt}}
+\newcommand{\say}[1]{\begin{tcolorbox}[colback=white,colframe=fblue!35,boxrule=0.5pt,arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt]\large #1\end{tcolorbox}}
+\newcommand{\cue}[1]{{\small\color{forange}\textbf{$\blacktriangleright$ #1}}\par}
+\newcommand{\handoff}[1]{\par\vspace{4pt}\begin{tcolorbox}[colback=forange!8,colframe=forange,boxrule=0.6pt,arc=2pt,size=small]\textbf{Hand-off:} \emph{#1}\end{tcolorbox}}
+
+\begin{document}
+
+% =====================================================================
+\markboth{Running order}{}
+{\fontfamily{Caladea-TLF}\selectfont\Huge\color{fblue}Running order}\hfill{\large\color{forange}\textbf{10 minutes}}\par
+{\color{forange}\rule{\linewidth}{1.2pt}}\par\vspace{6pt}
+
+\begin{center}
+\begin{tikzpicture}[x=1.62cm]
+  \foreach \s/\e/\l/\c in {0/1.5/Mohsin/fblue, 1.5/3/Nakul/fblue!80, 3/4.5/Sahil/fblue!65, 4.5/6/Soummil/fblue!50, 6/10/Live demo (all)/forange}{
+    \fill[\c] (\s,0) rectangle (\e,0.8);
+    \node[white, font=\small\bfseries] at ({(\s+\e)/2},0.4) {\l};
+  }
+  \foreach \t/\l in {0/0:00,1.5/1:30,3/3:00,4.5/4:30,6/6:00,10/10:00}{
+    \draw[fmuted] (\t,0) -- (\t,-0.15) node[below, font=\scriptsize] {\l};
+  }
+\end{tikzpicture}
+\end{center}
+
+\begin{center}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabularx}{\linewidth}{lllX}
+\toprule
+\textbf{Clock} & \textbf{Speaker} & \textbf{Slides} & \textbf{Covers} \\ \midrule
+0:00--1:30 & Mohsin & 1--5 & title, what we built, architecture, server main loop and shutdown \\
+1:30--3:00 & Nakul & 6--8 & client's two threads, protocol and framing \\
+3:00--4:30 & Sahil & 9--11 & routing (online/offline, no lost messages), persistence \\
+4:30--6:00 & Soummil & 12--15 & why we lock, lock order and deadlock, tests \\
+6:00--10:00 & all & 16 & live demo (checklist below) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Section divider slides} (``02 Client \& protocol'' etc.) are the hand-off
+cue: the next speaker clicks once past it and starts talking; do not stop on it.
+
+\vspace{4pt}
+{\Large\bfseries\color{fblue} Live demo, 4 minutes}\par
+Mohsin runs the server laptop; Nakul, Sahil and Soummil connect as clients,
+plus a spare terminal for the 5th and 6th clients. Keep it moving: say one
+sentence per step.
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item \textbf{Mohsin}: \texttt{./server}. ``Listening on port 5555.''
+  \item \textbf{Everyone}: connect as alice, bob, carol, dave, eve. ``Five clients, six server threads.''
+  \item \textbf{alice}: \texttt{getuserlist}, then \texttt{sendmessage bob hi bob}: arrives at once.
+  \item \textbf{bob, carol, dave, eve}: \texttt{sendmessage alice hello} at the same time: four intact lines.
+  \item \textbf{alice}: \texttt{sendmessage mallory hi}: error. \textbf{Spare}: \texttt{connect <IP> alice}: duplicate rejected.
+  \item \textbf{bob}: \texttt{sendmessage frank see you later}: ``offline''.
+  \item \textbf{alice}: \texttt{getmessages bob}, \texttt{deletemessages bob}, \texttt{getmessages bob}.
+  \item \textbf{Mohsin}: Ctrl+C: every client prints ``Server shutting down...''. Restart \texttt{./server}.
+  \item \textbf{Spare}: \texttt{connect <IP> frank}: ``1 unread message'': persistence.
+  \item \textbf{Soummil}: \texttt{make test}: \texttt{55 passed, 0 failed}.
+\end{enumerate}
+
+\begin{tcolorbox}[colback=fblue!5,colframe=fblue,boxrule=0.6pt,arc=2pt,size=small]
+\textbf{Rules for questions.} The owner of the area answers first; others
+may add. Never contradict each other. If unsure: ``Let me show you in the
+code'', then open the file (guide, Chapter 14, ``Show me where'').
+\end{tcolorbox}
+
+% =====================================================================
+\who{Mohsin}{0:00 -- 1:30 \quad slides 1--5}
+
+\slide{1}{Title}{0:00}
+\say{Good morning. We are Group 3: Mohsin, Nakul, Sahil and Soummil. We
+built a multi-user messaging system in C++ on Linux. Each of us will
+explain the part we wrote, and then we will show it live.}
+
+\slide{3}{What we built}{0:10}
+\cue{click past the ``01'' divider}
+\say{There is one server process and any number of client processes,
+connected by TCP sockets. Clients never talk to each other directly:
+every message goes through the server, and only the server stores
+anything. If the receiver is online, the message arrives instantly;
+if not, it is kept as unread until they log in.}
+
+\slide{4}{Architecture}{0:30}
+\say{Inside the server, the main thread only accepts new clients. For every
+client it starts a separate thread that waits for that client's commands.
+These threads share two things: the list of who is online, and the
+messages. Each of those has its own lock, so two threads never change it
+at the same time. Each client also has two threads, which Nakul will
+explain.}
+
+\slide{5}{The server and shutdown}{0:55}
+\say{On the left is normal running: the server opens port 5555, waits for a
+new client with \texttt{select()}, accepts it, starts a thread for it, and
+goes back to waiting. On the right is shutdown: when we press Ctrl+C, the
+server tells every client ``Server shutting down'', closes every
+connection, waits for all its threads to finish, and exits. Messages are
+saved as they arrive, so nothing is lost.}
+
+\handoff{``Now Nakul will show you the client side.''}
+
+\vspace{2pt}{\small\color{fmuted}About 200 words. If you are short of time, cut the last sentence of slide 4.}
+
+% =====================================================================
+\who{Nakul}{1:30 -- 3:00 \quad slides 6--8}
+
+\slide{7}{The client needs two threads}{1:30}
+\cue{click past the ``02'' divider}
+\say{The client has to wait for two things at once: the keyboard and the
+network. Both calls block. With one thread, a message from bob would sit
+there until you pressed Enter. So the main thread reads the keyboard, and
+a receiver thread waits in \texttt{recv()} and prints each message the
+moment it arrives. One thread only sends and the other only receives. Both
+threads print to the screen, though, so they take turns using a lock.}
+
+\slide{8}{Protocol}{2:10}
+\say{Client and server talk in plain text, one line per message. The first
+word says what it is: \texttt{LOGIN}, \texttt{SEND}, \texttt{GET},
+\texttt{DELETE}, \texttt{LIST}, \texttt{QUIT}; the server answers with
+\texttt{OK}, \texttt{ERR}, \texttt{INFO}, or \texttt{MSG} for a chat
+message. Why lines? TCP is a byte stream: one \texttt{recv()} can return
+half a message, or two glued together. The newline tells us exactly where
+each message ends. If the server disappears, \texttt{recv()} returns zero,
+and the client says ``lost connection'' and exits cleanly.}
+
+\handoff{``Sahil will explain what happens to a message on the server.''}
+
+\vspace{2pt}{\small\color{fmuted}About 200 words. Point at the highlighted \texttt{\textbackslash n} box on slide 8.}
+
+% =====================================================================
+\who{Sahil}{3:00 -- 4:30 \quad slides 9--11}
+
+\slide{10}{Routing}{3:00}
+\cue{click past the ``03'' divider}
+\say{When alice sends to bob, the server first checks that bob is a valid
+user. Then, under one lock, it looks bob up \emph{and} saves the message.
+If bob is online, he gets it immediately. If not, it is saved as unread,
+and when he logs in he sees ``you have one unread message''. The
+important part: login also uses that same lock to mark bob online and
+collect his unread messages. So even if bob logs in at the exact moment
+alice sends, one step happens completely first, and the message can never
+be lost.}
+
+\slide{11}{Persistence}{3:45}
+\say{Messages live in memory and in a text file, one line each. A new
+message is simply appended: one short write. Deleting a conversation, or
+marking messages as read, rewrites the file. We write a temporary file
+first and then \texttt{rename()} it over the real one. Rename is atomic,
+so if the server crashes at any moment, the file is either the old
+version or the new one, never half of each. That is why history survives
+the restart you will see in the demo.}
+
+\handoff{``Soummil will explain how we kept all these threads safe.''}
+
+\vspace{2pt}{\small\color{fmuted}About 200 words. On slide 11, trace the three dots on the crash timeline.}
+
+% =====================================================================
+\who{Soummil}{4:30 -- 6:00 \quad slides 12--15}
+
+\slide{13}{Why we lock}{4:30}
+\cue{click past the ``04'' divider}
+\say{Here is why locks matter. Two people log in as alice at the same
+moment. Without a lock, both threads check ``is alice online?'', both see
+no, and both add her: two sessions. With the lock, checking and adding are
+one critical section, so exactly one wins and the other is rejected.}
+
+\slide{14}{One fixed lock order}{4:55}
+\say{Some operations need more than one lock. Every thread takes them in the
+same order, top to bottom: a client's send lock, then the online-users
+lock, then storage, then the log. Because everyone follows the same
+order, two threads can never end up waiting for each other forever, which
+is called a deadlock. And every client has its own send lock, so a slow
+client only delays messages to itself.}
+
+\slide{15}{Testing}{5:25}
+\say{We have 55 tests, and all of them pass. They cover every command,
+every error message, and saving to disk. Some run many threads at once:
+for example, five threads save 500 messages at the same time and none is
+lost, and five people log in with the same name at once and exactly one
+succeeds. Now let's show it working.}
+
+\handoff{Click to the ``Live demo'' slide. Mohsin starts the server.}
+
+\vspace{2pt}{\small\color{fmuted}About 210 words. Point at the two tiles on slide 15.}
+
+\end{document}

@@ -1,0 +1,179 @@
+%% beamercolorthemeFLAME.sty
+%% Colour theme of the unofficial FLAME University Beamer theme.
+%%
+%% Copyright (C) 2026 Sheikh Mohsin
+%% This work may be distributed and/or modified under the conditions of the
+%% LaTeX Project Public License, version 1.3c or later
+%% (https://www.latex-project.org/lppl.txt).
+%%
+%% EVERY colour used anywhere in the theme is defined in this file.
+%% Templates and components only ever refer to the role tokens
+%% (flamePaper, flameInk, flameAccent, ...), never to hex values, so a
+%% palette correction is a one-line change here.
+%%
+%% Source of the brand values: FLAME University Brand Guidelines, Version 1
+%% (August 2015), pp. 21-22, https://www.flame.edu.in/pdfs/flame-university-brand-guidelines.pdf
+%%   Orange  RGB 245,130,32   CMYK 0,60,100,0    PANTONE 166C  (gradient)
+%%   Orange  RGB 247,142,30   CMYK 0,53,100,0    PANTONE 021C  (flat/spot)
+%%   Gold    RGB 253,181,21   CMYK 0,32,100,0    PANTONE 130C
+%%   Blue    RGB 10,69,111    CMYK 100,76,33,18  closest PANTONE 534C ("FLAME Blue")
+%% School accents and all derived tints are NOT official; see DECISIONS.md.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{beamercolorthemeFLAME}[2026/11/27 v1.0 FLAME (unofficial) colour theme]
+
+\RequirePackage{etoolbox}
+
+\mode<presentation>
+
+% ---------------------------------------------------------------------------
+% 1. Brand constants (official values; see header)
+% ---------------------------------------------------------------------------
+\definecolor{flameBrandBlue}{RGB}{10,69,111}
+\definecolor{flameBrandOrange}{RGB}{245,130,32}
+\definecolor{flameBrandOrangeFlat}{RGB}{247,142,30}
+\definecolor{flameBrandGold}{RGB}{253,181,21}
+
+% ---------------------------------------------------------------------------
+% 2. School accents (assumed, not official)
+%    \flame@defschool{<key>}{<fill>}{<text on light>}{<text on dark>}{<text on fill>}
+%    fill           : large shapes, numerals, tiles, chevrons (light variant)
+%    text on light  : small text on white (>= 4.5:1 contrast)
+%    text on dark   : small text on the dark canvas (>= 4.5:1); also the
+%                     fill colour in the dark variant
+%    text on fill   : label colour on the light-variant fill (the better of
+%                     white and flameInk for contrast)
+% ---------------------------------------------------------------------------
+\newcommand\flame@defschool[5]{%
+  \definecolor{flameSchool@#1@fill}{HTML}{#2}%
+  \definecolor{flameSchool@#1@light}{HTML}{#3}%
+  \definecolor{flameSchool@#1@dark}{HTML}{#4}%
+  \definecolor{flameSchool@#1@onfill}{HTML}{#5}}
+\flame@defschool{default}      {F58220}{B5530A}{FFA24D}{1C2E3D}% FLAME orange (brand)
+\flame@defschool{business}     {12806A}{12806A}{4FC9A8}{FFFFFF}% emerald
+\flame@defschool{liberal}      {8A3B8E}{8A3B8E}{D58ED8}{FFFFFF}% plum
+\flame@defschool{communication}{C8333F}{C8333F}{FF8A92}{FFFFFF}% crimson
+\flame@defschool{computing}    {1A7FBF}{156DA4}{6CC3F5}{FFFFFF}% azure
+\flame@defschool{design}       {B8327A}{B8327A}{F28CC0}{FFFFFF}% magenta
+
+% ---------------------------------------------------------------------------
+% 3. Role tokens per variant
+% ---------------------------------------------------------------------------
+\providecommand\flame@variant{light}
+\providecommand\flame@school{default}
+
+\newcommand\flame@palette@light{%
+  \definecolor{flamePaper}{HTML}{FFFFFF}%       canvas
+  \definecolor{flameInk}{HTML}{1C2E3D}%         body text
+  \definecolor{flameMuted}{HTML}{5A6B7A}%       secondary text, footline
+  \definecolor{flameRule}{HTML}{D3DDE6}%        hairlines, bar track
+  \definecolor{flameSurface}{HTML}{EEF3F7}%     block / tile backgrounds
+  \colorlet{flamePrimary}{flameBrandBlue}%      titles, structure
+  \colorlet{flameStrong}{flameBrandBlue}%       fills that carry white text
+  \definecolor{flameOnStrong}{HTML}{FFFFFF}%    text on flameStrong
+  \colorlet{flameAccent}{flameSchool@\flame@school @fill}%
+  \colorlet{flameAccentText}{flameSchool@\flame@school @light}%
+  \colorlet{flameAccentStrong}{flameAccent}%    accent fill that carries text
+  \colorlet{flameOnAccent}{flameSchool@\flame@school @onfill}%
+  \definecolor{flamePositive}{HTML}{2C7A4B}%    example blocks
+  \definecolor{flameContour}{HTML}{0A456F}%     title-slide motif lines
+  \def\flame@contouropacity{0.13}%
+  \colorlet{flameStandoutBg}{flameBrandBlue}%
+  \definecolor{flameStandoutFg}{HTML}{FFFFFF}%
+  \colorlet{flameLogoTag}{flamePaper}%
+}
+\newcommand\flame@palette@dark{%
+  \definecolor{flamePaper}{HTML}{0B2338}%
+  \definecolor{flameInk}{HTML}{E8EEF3}%
+  \definecolor{flameMuted}{HTML}{9FB2C3}%
+  \definecolor{flameRule}{HTML}{28475F}%
+  \definecolor{flameSurface}{HTML}{12314B}%
+  \definecolor{flamePrimary}{HTML}{F4F7FA}%
+  \definecolor{flameStrong}{HTML}{1D5F8F}%
+  \definecolor{flameOnStrong}{HTML}{FFFFFF}%
+  \colorlet{flameAccent}{flameSchool@\flame@school @dark}%
+  \colorlet{flameAccentText}{flameSchool@\flame@school @dark}%
+  \colorlet{flameAccentStrong}{flameAccent}%
+  \colorlet{flameOnAccent}{flamePaper}%
+  \definecolor{flamePositive}{HTML}{72D19B}%
+  \definecolor{flameContour}{HTML}{8EC3EA}%
+  \def\flame@contouropacity{0.16}%
+  \colorlet{flameStandoutBg}{flameBrandBlue}%
+  \definecolor{flameStandoutFg}{HTML}{FFFFFF}%
+  \definecolor{flameLogoTag}{HTML}{FFFFFF}%
+}
+% The ember (progress bar, title rule) is always the brand gradient.
+\colorlet{flameEmberA}{flameBrandOrange}
+\colorlet{flameEmberB}{flameBrandGold}
+
+% ---------------------------------------------------------------------------
+% 4. Map role tokens onto Beamer colours
+% ---------------------------------------------------------------------------
+\newcommand\flame@applypalette{%
+  \@ifundefinedcolor{flameSchool@\flame@school @fill}{%
+    \PackageWarning{beamercolorthemeFLAME}{Unknown school `\flame@school', using default}%
+    \gdef\flame@school{default}%
+  }{}%
+  \ifcsname flame@palette@\flame@variant\endcsname\else
+    \PackageWarning{beamercolorthemeFLAME}{Unknown variant `\flame@variant', using light}%
+    \gdef\flame@variant{light}%
+  \fi
+  \csname flame@palette@\flame@variant\endcsname
+  % derived tints (still defined here, from tokens only)
+  \colorlet{flameAccentSurface}{flameAccent!12!flamePaper}%
+  \colorlet{flamePositiveSurface}{flamePositive!12!flamePaper}%
+  %
+  \setbeamercolor{normal text}{fg=flameInk,bg=flamePaper}%
+  \setbeamercolor{background canvas}{bg=flamePaper}%
+  \setbeamercolor{structure}{fg=flamePrimary}%
+  \setbeamercolor{alerted text}{fg=flameAccentText}%
+  \setbeamercolor{example text}{fg=flamePositive}%
+  \setbeamercolor{frametitle}{fg=flamePrimary,bg=}%
+  \setbeamercolor{framesubtitle}{fg=flameMuted}%
+  \setbeamercolor{title}{fg=flamePrimary}%
+  \setbeamercolor{subtitle}{fg=flameMuted}%
+  \setbeamercolor{author}{fg=flameInk}%
+  \setbeamercolor{institute}{fg=flameMuted}%
+  \setbeamercolor{date}{fg=flameMuted}%
+  \setbeamercolor{title meta label}{fg=flameMuted}%
+  \setbeamercolor{section title}{fg=flamePrimary}%
+  \setbeamercolor{section numeral}{fg=flameAccent}%
+  \setbeamercolor{subsection title}{fg=flameMuted}%
+  \setbeamercolor{footline}{fg=flameMuted}%
+  \setbeamercolor{page number in head/foot}{fg=flameMuted}%
+  \setbeamercolor{progress bar}{fg=flameEmberA,bg=flameRule}%
+  \setbeamercolor{item}{fg=flameAccent}%
+  \setbeamercolor{subitem}{fg=flameMuted}%
+  \setbeamercolor{enumerate item}{fg=flameAccentText}%
+  \setbeamercolor{enumerate subitem}{fg=flameMuted}%
+  \setbeamercolor{description item}{fg=flamePrimary}%
+  \setbeamercolor{section in toc}{fg=flameInk}%
+  \setbeamercolor{section number projected}{fg=flameAccentText,bg=}%
+  \setbeamercolor{subsection in toc}{fg=flameMuted}%
+  \setbeamercolor{block title}{fg=flamePrimary,bg=flameSurface}%
+  \setbeamercolor{block body}{fg=flameInk,bg=flameSurface}%
+  \setbeamercolor{block rule}{fg=flamePrimary}%
+  \setbeamercolor{block title alerted}{fg=flameAccentText,bg=flameAccentSurface}%
+  \setbeamercolor{block body alerted}{fg=flameInk,bg=flameAccentSurface}%
+  \setbeamercolor{block rule alerted}{fg=flameAccent}%
+  \setbeamercolor{block title example}{fg=flamePositive,bg=flamePositiveSurface}%
+  \setbeamercolor{block body example}{fg=flameInk,bg=flamePositiveSurface}%
+  \setbeamercolor{block rule example}{fg=flamePositive}%
+  \setbeamercolor{standout}{fg=flameStandoutFg,bg=flameStandoutBg}%
+  \setbeamercolor{caption name}{fg=flamePrimary}%
+  \setbeamercolor{footnote}{fg=flameMuted}%
+  \setbeamercolor{footnote mark}{fg=flameAccentText}%
+  \setbeamercolor{bibliography item}{fg=flameAccentText}%
+  \setbeamercolor{bibliography entry author}{fg=flameInk}%
+  \setbeamercolor{bibliography entry title}{fg=flameInk}%
+  \setbeamercolor{bibliography entry location}{fg=flameMuted}%
+  \setbeamercolor{bibliography entry note}{fg=flameMuted}%
+  \setbeamercolor{note page}{fg=flameInk,bg=flamePaper}%
+  \setbeamercolor{note title}{fg=flamePrimary,bg=flameSurface}%
+  \setbeamercolor{note date}{fg=flameMuted}%
+  \setbeamercolor{button}{fg=flameOnStrong,bg=flameStrong}%
+  \setbeamercolor{local structure}{fg=flameAccent}%
+}
+\flame@applypalette
+
+\mode<all>
+\endinput

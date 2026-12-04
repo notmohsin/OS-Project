@@ -1,0 +1,133 @@
+% =====================================================================
+\chapter{Build System and Reference Tables}
+\label{ch:reference}
+% =====================================================================
+
+\section{The \texttt{Makefile}}
+
+\lstinputlisting[style=cpp,language=make,morekeywords={},firstnumber=1,
+  title={\footnotesize\ttfamily Makefile, lines 1--29}]{../../Makefile}
+
+\begin{description}
+  \item[1--7] Comments: the three commands you need, and what each
+    compiler flag means.
+  \item[9--10] The compiler and its flags. \code{-std=c++17} selects the
+    language version; \code{-Wall -Wextra} turn on warnings (the project
+    compiles with none); \code{-pthread} is required for
+    \code{std::thread} and \code{std::mutex}: it links the POSIX threads
+    support and makes the library code thread-safe.
+  \item[12] \code{all} is the first target, so a plain \code{make} builds
+    the server and the client.
+  \item[14--15] A rule: \emph{target}\code{:} \emph{dependencies}, then a
+    command (indented with a \textbf{tab}, not spaces: with spaces
+    \code{make} stops with ``missing separator''). \code{make} rebuilds the
+    target only if a dependency is newer than it. The headers are listed so
+    that editing \file{commands.h} also rebuilds the server.
+  \item[17--18] The client only needs \file{client.cpp} and
+    \file{common.h}: the client contains no storage or command code at all.
+  \item[20--24] The test program links the same \file{commands.cpp} and
+    \file{storage.cpp} as the server, so the tests exercise the real code.
+    \code{make test} builds it and runs it.
+  \item[26--27] \code{make clean} deletes everything that can be rebuilt:
+    the three programs and the files the tests and the storage code leave
+    behind. It does \emph{not} delete \file{messages.txt}, so the history
+    survives a rebuild (delete it by hand for a fresh demo).
+  \item[29] \code{.PHONY} marks targets that are not files, so a file
+    accidentally named \file{test} would not stop \code{make test} from
+    running.
+\end{description}
+
+% ---------------------------------------------------------------------
+\section{System calls used}
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{longtable}{>{\ttfamily}p{3.2cm}>{\raggedright\arraybackslash}p{6.4cm}>{\raggedright\arraybackslash}p{4.6cm}}
+\toprule
+\textrm{\textbf{Call}} & \textbf{What it does} & \textbf{Where} \\ \midrule
+\endfirsthead
+\toprule
+\textrm{\textbf{Call}} & \textbf{What it does} & \textbf{Where} \\ \midrule
+\endhead
+socket() & Create a communication endpoint; returns an fd & server \code{main}, client \fn{connectAndLogin} \\
+setsockopt() & Set a socket option: \code{SO_REUSEADDR}, \code{SO_SNDTIMEO}, (tests) \code{SO_RCVTIMEO}, \code{SO_SNDBUF} & server \code{main}, \code{Connection()}, tests \\
+bind() & Attach a socket to a local address and port & server \code{main} \\
+listen() & Mark a socket as accepting connections; set the backlog & server \code{main} \\
+accept() & Take one queued connection; returns a new fd & server main loop \\
+connect() & Open a TCP connection to a server & client \\
+send() & Copy bytes into the socket's kernel send buffer; may block, may be partial & \fn{sendLine} \\
+recv() & Copy bytes out of the receive buffer; blocks; 0 = closed & \fn{recvLine}, tests \\
+shutdown() & End a connection (one or both directions); wakes blocked \fn{recv} & \fn{sendWhileLocked}, server shutdown, client \\
+close() & Free a file descriptor & \texttt{\textasciitilde Connection()}, client \\
+select() & Wait until one of several fds is ready, or a timeout & server main loop \\
+socketpair() & Create two connected local sockets & tests \\
+sigaction() & Install a signal handler & server \code{main} \\
+signal() & Simple form; used to set \code{SIG_IGN} for \code{SIGPIPE} & server \code{main} \\
+pthread\_sigmask() & Change the calling thread's signal mask & \fn{startClientThread} \\
+open/read/write/ close() & File I/O, via \code{std::ifstream}/\code{std::ofstream} & \file{storage.cpp} \\
+rename() & Atomically replace one file with another & \fn{writeAllToDisk} \\
+\_exit() & End the process immediately, without library clean-up & client \fn{endProcess} \\
+clone(), futex() & Used underneath \code{std::thread} and \code{std::mutex} & everywhere (indirectly) \\
+\bottomrule
+\end{longtable}
+\end{center}
+
+\section{Library helper functions}
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\ttfamily}lX}
+\toprule
+\textrm{\textbf{Function}} & \textbf{Purpose} \\ \midrule
+htons(), htonl() & Host to network byte order (16-bit port, 32-bit address) \\
+inet\_pton() & Text IPv4 address $\rightarrow$ binary (client) \\
+inet\_ntoa() & Binary address $\rightarrow$ text, for the log (server; not thread-safe, main thread only) \\
+FD\_ZERO/FD\_SET/FD\_ISSET & Build and test the bitmaps passed to \fn{select} \\
+sigemptyset(), sigaddset() & Build a signal set \\
+perror() & Print an error message for the current \code{errno} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ---------------------------------------------------------------------
+\section{C++ features used}
+
+\begin{center}
+\footnotesize
+\renewcommand{\arraystretch}{1.2}
+\begin{longtable}{>{\ttfamily\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}p{9.8cm}}
+\toprule
+\textrm{\textbf{Feature}} & \textbf{Meaning, and why we use it} \\ \midrule
+\endfirsthead
+\toprule
+\textrm{\textbf{Feature}} & \textbf{Meaning} \\ \midrule
+\endhead
+std::thread t(f, args) & Start a new thread running \code{f(args)}. Arguments are copied into the thread. \\
+t.join() / t.detach() & Wait for the thread / let it run on its own. A joinable \code{std::thread} that is destroyed without either terminates the program. \\
+std::this\_thread::get\_id() & The calling thread's id; used for reaping. \\
+std::mutex & A non-recursive lock. \\
+std::lock\_guard<std::mutex> & Locks in its constructor, unlocks in its destructor (RAII). \\
+std::unique\_lock<std::mutex> & Like \code{lock_guard}, but can also \code{unlock()} early (used in one practice modification). \\
+std::atomic<bool> & A variable whose reads and writes are indivisible and visible across threads. \\
+volatile sig\_atomic\_t & The type that is safe to write from a signal handler. \\
+std::shared\_ptr<T>, make\_shared & Reference-counted ownership; the object is destroyed when the last pointer goes. The count is updated atomically. \\
+= delete & Forbid a function, here copying a \code{Connection}. \\
+explicit & Forbid implicit conversion through a constructor. \\
+std::map<K,V> & Sorted key/value container (a balanced tree). \\
+std::set<T> & Sorted set; \code{connections}. \\
+std::vector<T> & Growable array; \code{messages}. \\
+std::move(x) & Transfer ownership instead of copying (needed for \code{std::thread}). \\
+const T\& parameter & Pass a big object without copying it, read-only. \\
+T\& parameter & Output parameter: the function writes into the caller's variable. \\
+static (file scope) & Visible only inside this \file{.cpp} file. \\
+inline (in a header) & Allow the same function definition in several \file{.cpp} files. \\
+\#ifndef X / \#define X & Include guard. \\
+auto & Let the compiler deduce a type (iterators). \\
+range-for \texttt{for (x : v)} & Loop over every element. \\
+lambda \texttt{[\&]() \{ \ldots \}} & An unnamed function; \code{[&]} captures local variables by reference (tests). \\
+std::chrono::steady\_clock & A clock that never jumps; used to time the stuck-client test. \\
+\bottomrule
+\end{longtable}
+\end{center}

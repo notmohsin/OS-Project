@@ -1,0 +1,573 @@
+% =====================================================================
+\chapter{Practice Modifications (Tested)}
+\label{ch:modifications}
+% =====================================================================
+
+The demo is worth 15\% and asks each member to ``demonstrate, explain, and
+\textbf{modify} code on the spot''. Every snippet in Sections 13.1--13.6 was
+applied to a copy of the final code, compiled with \code{make} with no
+warnings, and run with real clients. Sections 13.7--13.12 were added
+later and were tested the same way: each one was applied to a copy of the
+submitted code, compiled with \code{-Wall -Wextra} with no warnings, and
+exercised with real clients or scripted sockets; \code{make test} still
+passes after each one. (The one-line changes in the last table are simple
+string or constant edits.) Practise them; the playbook in
+Chapter~\ref{ch:presentation} gives each member one of them to master.
+
+\begin{ideabox}[the general recipe]
+  A new command needs a branch in the client's \code{main} loop (send a
+  protocol line) and a branch in \fn{handleCommand} (do the work, reply
+  with \code{OK}/\code{INFO}/\code{ERR}). Then \texttt{make \&\& make test}.
+  Before writing any code that locks, check it against the lock order
+  (Section~\ref{sec:lockorder}).
+\end{ideabox}
+
+% ---------------------------------------------------------------------
+\section{Add a \texttt{whoami} command}
+
+\textbf{client.cpp}, in \code{main}, just above
+\texttt{else if (command == "help") \{}:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+        else if (command == "whoami") {
+            sendLine(fd, "WHOAMI");
+        }
+\end{lstlisting}
+
+\textbf{commands.cpp}, in \fn{handleCommand}, just above the comment
+\code{// ---------------- anything else ----------------}:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+    // ---------------- WHOAMI ----------------
+    else if (command == "WHOAMI") {
+        sendTo(conn, "INFO You are logged in as " + me + ".");
+    }
+\end{lstlisting}
+
+Result: \code{You are logged in as alice.}
+
+% ---------------------------------------------------------------------
+\section{Limit messages to 200 characters}
+
+\textbf{commands.cpp}, SEND branch: add one \code{else if} between the
+usage check and the \fn{isValidUser} check.
+
+\begin{lstlisting}[style=cpp,numbers=none]
+        if (to.empty() || text.empty()) {
+            sendTo(conn, "ERR Usage: sendmessage <user> <message>");
+        } else if (text.size() > 200) {                                   // NEW
+            sendTo(conn, "ERR Message too long (max 200 characters).");  // NEW
+        } else if (!isValidUser(to)) {
+\end{lstlisting}
+
+Result: \code{Error: Message too long (max 200 characters).}
+
+% ---------------------------------------------------------------------
+\section{Add \texttt{broadcast <message>} (send to everyone online)}
+
+\textbf{client.cpp}, above \texttt{else if (command == "help") \{}:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+        else if (command == "broadcast") {
+            if (args.empty()) printLine("Usage: broadcast <message>");
+            else sendLine(fd, "BROADCAST " + args);
+        }
+\end{lstlisting}
+
+\textbf{commands.cpp}, above the ``anything else'' comment:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+    // ---------------- BROADCAST <text> ----------------
+    else if (command == "BROADCAST") {
+        // Copy everyone else's Connection while holding the lock...
+        std::vector<ConnPtr> others;
+        {
+            std::lock_guard<std::mutex> lock(onlineMutex);
+            for (const auto& entry : onlineUsers) {
+                if (entry.first != me) others.push_back(entry.second);
+            }
+        }
+        // ...then send AFTER unlocking (lock order: never sendTo() while
+        // holding onlineMutex).
+        for (const ConnPtr& other : others) {
+            sendTo(other, "MSG " + me + " [to everyone] " + args);
+        }
+        sendTo(conn, "OK Broadcast sent to " + std::to_string(others.size()) + " user(s).");
+        logEvent(me + " broadcast: " + args);
+    }
+\end{lstlisting}
+
+Result: the others see \code{Message from alice: [to everyone] hello all};
+alice sees \code{Broadcast sent to N user(s).}
+
+\textbf{Why copy, then send?} Two reasons. Calling \fn{sendTo} (a write
+lock, level 1) while holding \code{onlineMutex} (level 2) would break the
+lock order and could deadlock against \fn{handleLogin}. And a send can take
+up to 2 seconds (the send timeout), during which every login and
+\code{LIST} would be stuck. Copying \code{ConnPtr}s is also what keeps each
+receiver's socket open while we send to it.
+
+Broadcasts are not stored. To store them, call
+\code{saveMessage(me, name, args, false)} for each receiver inside the
+locked block (copy the names as well as the connections).
+
+% ---------------------------------------------------------------------
+\section{Limit the number of online users (race-free)}
+
+\textbf{commands.cpp}, \fn{handleLogin}, step 3. The limit must be checked
+\emph{inside} the existing locked block, next to the duplicate check:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+    bool alreadyOnline;
+    bool full;                                                      // NEW
+    std::vector<Message> unread;
+    {
+        std::lock_guard<std::mutex> lock(onlineMutex);
+        alreadyOnline = (onlineUsers.count(username) > 0);
+        full = (onlineUsers.size() >= 10);                          // NEW
+        if (!alreadyOnline && !full) {                              // CHANGED
+            onlineUsers[username] = conn;
+            unread = takeUnreadMessages(username);
+        }
+    }
+
+    if (full && !alreadyOnline) {                                   // NEW
+        sendWhileLocked(*conn, "ERR Server is full (max 10 users). Try again later.");
+        return false;
+    }
+\end{lstlisting}
+
+Result: the client prints \code{Login failed: Server is full (max 10 users).
+Try again later.} and exits. (Tested with a limit of 3 and four clients.)
+
+\begin{warnbox}[the tempting wrong version]
+  Writing \texttt{if (getOnlineUsers().size() >= 10) \{ ...reject... \}}
+  \emph{before} step 3 looks simpler, but it is a check-then-act race:
+  \fn{getOnlineUsers} locks and unlocks, and the insert happens later
+  under a separate lock. With 9 users online, two clients logging in at
+  the same moment could both pass the check, giving 11. Note the use of
+  \fn{sendWhileLocked}: we are still holding this connection's write lock.
+\end{warnbox}
+
+A counting \textbf{semaphore} is another classic way to limit concurrent
+users: initialize it to 10, \code{wait()} at login (or reject if it is
+zero), \code{signal()} at logout. The version above does the same job with
+the mutex we already have.
+
+% ---------------------------------------------------------------------
+\section{Add timestamps to messages}
+
+\textbf{commands.cpp}:
+\begin{enumerate}
+  \item Add \texttt{\#include <ctime>} with the other includes.
+  \item Add this helper below \code{static std::mutex logMutex;}:
+\end{enumerate}
+
+\begin{lstlisting}[style=cpp,numbers=none]
+// Current time as "HH:MM", e.g. "14:05".
+static std::string currentTime() {
+    time_t now = time(nullptr);
+    struct tm parts;
+    localtime_r(&now, &parts);          // _r = thread-safe version of localtime()
+    char buf[6];
+    strftime(buf, sizeof(buf), "%H:%M", &parts);
+    return buf;
+}
+\end{lstlisting}
+
+\begin{enumerate}
+  \setcounter{enumi}{2}
+  \item In the SEND branch, add this as the first line inside the final
+    \texttt{\} else \{}, just above the comment
+    \code{// Look up the receiver AND save the message ...}:
+\end{enumerate}
+
+\begin{lstlisting}[style=cpp,numbers=none]
+            text = "[" + currentTime() + "] " + text;   // add a timestamp
+\end{lstlisting}
+
+Result: \code{Message from alice: [14:05] hi}. The time is stored in
+\file{messages.txt}, so it also shows in \code{getmessages} and in unread
+messages.
+
+\textbf{\code{make test} will then report 5 failures.} The checks that
+compare exact message text (the offline message at login, real-time
+delivery, the two history lines, and the login-race test) do not expect
+the \code{[HH:MM]} prefix. This is expected: update those strings, or
+compare with \fn{contains}.
+
+\begin{osbox}[thread-safe library functions]
+  Plain \fn{localtime} returns a pointer to one \emph{static} buffer shared
+  by the whole process. Two client threads calling it at once could
+  overwrite each other's result. \fn{localtime_r} (``re-entrant'') writes
+  into a buffer \emph{we} provide. The same issue is why \fn{inet_ntoa} is
+  only ever called from the main thread.
+\end{osbox}
+
+% ---------------------------------------------------------------------
+\section{Tell everyone when someone logs in}
+
+This one is a lock-order exercise. \textbf{commands.cpp},
+\fn{handleLogin}:
+
+\begin{enumerate}
+  \item Change the write lock to a \code{unique_lock}, which can be
+    unlocked early:
+\end{enumerate}
+
+\begin{lstlisting}[style=cpp,numbers=none]
+    std::unique_lock<std::mutex> writeLock(conn->writeMutex);      // CHANGED
+\end{lstlisting}
+
+\begin{enumerate}
+  \setcounter{enumi}{1}
+  \item At the end, replace \code{return true;} with:
+\end{enumerate}
+
+\begin{lstlisting}[style=cpp,numbers=none]
+    // NEW: tell everyone else. Release OUR write lock first: holding it
+    // while locking someone else's would break the lock order and two
+    // users logging in at once could deadlock.
+    writeLock.unlock();
+    std::vector<ConnPtr> others;
+    {
+        std::lock_guard<std::mutex> lock(onlineMutex);
+        for (const auto& entry : onlineUsers) {
+            if (entry.first != username) others.push_back(entry.second);
+        }
+    }
+    for (const ConnPtr& other : others) {
+        sendTo(other, "INFO " + username + " has joined.");
+    }
+    return true;
+\end{lstlisting}
+
+Result: everyone already online sees \code{carol has joined.}
+
+\begin{warnbox}[why the unlock matters]
+  Suppose carol and dave log in at the same moment and each thread still
+  held its \emph{own} write lock while sending to the others. Carol's
+  thread holds carol's lock and waits for dave's; dave's thread holds
+  dave's lock and waits for carol's. That is a circular wait: deadlock.
+  Releasing your own write lock first means no thread ever holds two
+  write locks, which is one of the rules in Section~\ref{sec:lockorder}.
+  (\code{make test} will report failures for this change too, because
+  existing tests do not expect the extra ``has joined'' lines.)
+\end{warnbox}
+
+% ---------------------------------------------------------------------
+\section{Refuse messages to yourself (easy)}
+\label{sec:mod-self}
+
+Right now \code{sendmessage alice hi} typed by alice is accepted: alice is
+online, so the server sends the line to her own socket and replies
+``delivered''. To reject it, add one \code{else if} to the SEND branch of
+\fn{handleCommand} in \textbf{commands.cpp}, after the \fn{isValidUser}
+check:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+        } else if (!isValidUser(to)) {
+            sendTo(conn, "ERR User '" + to + "' does not exist.");
+        } else if (to == me) {                                          // NEW
+            sendTo(conn, "ERR You cannot send a message to yourself."); // NEW
+        } else {
+            // Look up the receiver AND save the message ...
+\end{lstlisting}
+
+Result: \code{Error: You cannot send a message to yourself.}, and nothing is
+saved. Why is it placed \emph{before} the \code{else} block? Because that
+block is the one that saves the message; the check must come before any
+side effect. No lock is needed: \code{to} and \code{me} are local strings.
+
+% ---------------------------------------------------------------------
+\section{Write a unit test for the change above (easy, for the tester)}
+\label{sec:mod-test}
+
+In \textbf{tests.cpp}, in \fn{testCommands}, right after the line that
+checks \code{"sending to an invalid user gives an error"}, add:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+    handleCommand(alice.server, "alice", "SEND alice note to self");
+    check(contains(readReply(alice), "cannot send a message to yourself"),
+          "sending to yourself is rejected");
+    check(getConversation("alice", "alice").empty(), "a rejected message is not saved");
+\end{lstlisting}
+
+Run \code{make test}: \code{57 passed, 0 failed}. \textbf{Then prove the test
+is useful}: put the old \file{commands.cpp} back and run it again. We did:
+it reports \code{47 passed, 10 failed}. Only two of those failures are the
+new checks. The other eight follow because, with the old code, alice
+receives \emph{two} lines (her own \code{MSG} plus \code{OK delivered})
+instead of one, so every later \fn{readReply} in that test reads the line
+meant for the previous check. Be ready to explain this: it shows that the
+tests read replies in strict order, exactly like the real client.
+
+% ---------------------------------------------------------------------
+\section{\texttt{getmessages <user> [count]}: only the newest messages (medium)}
+\label{sec:mod-count}
+
+Goal: \code{getmessages bob 2} shows only the last two messages;
+\code{getmessages bob} still shows all of them. Only the server changes,
+because the client already sends everything after the command word
+(\code{GET bob 2}). In \textbf{commands.cpp}, replace the start of the GET
+branch:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+    else if (command == "GET") {
+        std::string who, countText;                  // NEW: "bob 3" -> who="bob",
+        splitFirstWord(args, who, countText);        // NEW:          countText="3"
+        args = who;                                  // NEW: the rest of the branch is unchanged
+        size_t limit = 0;                            // NEW: 0 = no limit
+        bool badCount = false;                       // NEW
+        if (!countText.empty()) {                    // NEW
+            try { int n = std::stoi(countText); if (n > 0) limit = n; else badCount = true; }
+            catch (...) { badCount = true; }         // NEW: "abc" is not a number
+        }
+        if (args.empty() || badCount) {
+            sendTo(conn, "ERR Usage: getmessages <user> [count]");
+        } else if (!isValidUser(args)) {
+            sendTo(conn, "ERR User '" + args + "' does not exist.");
+        } else {
+            std::vector<Message> history = getConversation(me, args);
+            if (limit > 0 && history.size() > limit)                                  // NEW
+                history.erase(history.begin(), history.end() - limit);              // NEW: keep the newest
+            if (history.empty()) {
+            ... (unchanged) ...
+\end{lstlisting}
+
+Tested: after five messages \code{msg0}\ldots\code{msg4}, \code{GET bob 2}
+prints a header ``2 message(s)'' and then \code{msg3} and \code{msg4};
+\code{GET bob} prints all five; \code{GET bob abc} and \code{GET bob 0}
+print the usage error.
+
+\begin{ideabox}[points the examiner may probe]
+  \begin{itemize}
+    \item \textbf{Why trim the copy and not the shared vector?}
+      \fn{getConversation} returns a \emph{copy} made under
+      \code{storageMutex}. We cut the copy after the lock is released, so
+      the change adds no time inside the critical section and cannot
+      affect other users.
+    \item \textbf{Why \code{try}/\code{catch}?} \code{std::stoi} throws
+      \code{std::invalid_argument} for \code{"abc"} and
+      \code{std::out_of_range} for a huge number. An uncaught exception in
+      a client thread calls \code{std::terminate} and kills the
+      \emph{whole server}, so user input must never be able to throw.
+    \item \textbf{Older messages first?} \code{messages} is kept in
+      arrival order (\fn{push_back}), so the newest are at the end;
+      \code{end() - limit} is the first one we keep.
+  \end{itemize}
+\end{ideabox}
+
+% ---------------------------------------------------------------------
+\section{Send to several users at once: \texttt{sendmessage bob,carol hi} (medium, client only)}
+\label{sec:mod-multi}
+
+This change touches \textbf{only client.cpp}: the client turns one command
+into one \code{SEND} line per name, and the server needs no change at all.
+That is a good point to make: the protocol stays simple, and the client is
+free to offer convenience on top of it. Replace the body of the
+\code{sendmessage} branch in \code{main}:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+            if (to.empty() || text.empty()) printLine("Usage: sendmessage <user> <message>");
+            else {
+                // NEW: "bob,carol" -> one SEND line per name. The server is unchanged.
+                size_t start = 0;
+                while (start <= to.size()) {
+                    size_t comma = to.find(',', start);
+                    if (comma == std::string::npos) comma = to.size();
+                    std::string name = to.substr(start, comma - start);
+                    if (!name.empty()) sendLine(fd, "SEND " + name + " " + text);
+                    start = comma + 1;
+                }
+            }
+\end{lstlisting}
+
+Tested with bob online and carol offline: alice sees
+\code{Message delivered to bob.} and then \code{carol is offline. Message
+will be delivered at their next login.}, one reply per name, in order.
+Empty names (\code{bob,,carol} or a trailing comma) are skipped.
+
+\begin{osbox}[why the replies come back in order]
+  The client writes both \code{SEND} lines to one TCP connection, and one
+  server thread (alice's) reads them one at a time and replies to each
+  before reading the next. TCP preserves order, and one thread handles a
+  connection sequentially, so the replies cannot be swapped.
+\end{osbox}
+
+% ---------------------------------------------------------------------
+\section{\texttt{kick <user>}: the operator disconnects someone (harder: locks)}
+\label{sec:mod-kick}
+
+Goal: typing \code{kick bob} in the \emph{server} window disconnects bob,
+and bob's client prints a reason and exits. This one is about the
+\textbf{lock order}, so it is the one to practise for the concurrency
+questions.
+
+\textbf{commands.cpp}, at the end of the file:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+// NEW: kickUser - called by the server operator ("kick <user>").
+// Lock order: copy the ConnPtr under onlineMutex (level 2), RELEASE it,
+// and only then call sendTo() (level 1). Never send while holding
+// onlineMutex.
+bool kickUser(const std::string& username) {
+    ConnPtr target;
+    {
+        std::lock_guard<std::mutex> lock(onlineMutex);
+        auto it = onlineUsers.find(username);
+        if (it == onlineUsers.end()) return false;   // not online
+        target = it->second;                         // copy keeps the socket alive
+    }
+    sendTo(target, "SHUTDOWN You were disconnected by the server operator.");
+    shutdown(target->fd, SHUT_RDWR);   // wakes that client's thread in recv(); it logs the user out
+    return true;
+}
+\end{lstlisting}
+
+\textbf{commands.h}, under \fn{getOnlineUsers}:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+// NEW: disconnect `username` (server console command "kick"). False if not online.
+bool kickUser(const std::string& username);
+\end{lstlisting}
+
+\textbf{server.cpp}, in the keyboard part of the main loop, after the
+\code{users} branch:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+            } else if (trim(cmd).rfind("kick ", 0) == 0) {          // NEW: "kick bob"
+                std::string name = trim(trim(cmd).substr(5));       // NEW
+                if (kickUser(name)) logEvent("Kicked " + name);     // NEW
+                else logEvent(name + " is not online");             // NEW
+            }
+\end{lstlisting}
+
+Tested with real clients: bob's window shows \code{You were disconnected by
+the server operator.} and \code{Disconnected.}, and his client exits; the
+server logs \code{Kicked bob} then \code{bob disconnected}; alice's
+\code{getuserlist} no longer lists bob; \code{kick zed} logs
+\code{zed is not online}.
+
+\begin{ideabox}[why each line is the way it is]
+  \begin{itemize}
+    \item \textbf{We reuse the \code{SHUTDOWN} message.} The client already
+      prints the text after \code{SHUTDOWN} and exits, so the client needs
+      no change.
+    \item \textbf{We do not erase bob from \code{onlineUsers} here.}
+      \fn{shutdown} makes bob's own thread return from \fn{recv}; that
+      thread then runs its normal exit path (\fn{logoutUser}, remove the
+      connection, report itself finished). There is exactly one clean-up
+      path, the same as for a client crash.
+    \item \textbf{Why copy \code{target} and release the lock first?}
+      \fn{sendTo} takes bob's \code{writeMutex} (level~1). Taking it while
+      holding \code{onlineMutex} (level~2) would go \emph{up} the lock
+      order. With today's code no actual cycle happens to exist (the only
+      thread that holds a \code{writeMutex} and then waits for
+      \code{onlineMutex} is a \fn{handleLogin} for a user who is not yet in
+      the map), but the no-deadlock proof in Chapter~\ref{ch:concurrency}
+      would no longer apply, and the next change could create a real
+      cycle. The practical cost is just as bad: a send can block for up to
+      2 seconds, and holding \code{onlineMutex} that long would stall every
+      login and every \code{SEND} on the server.
+    \item \textbf{Why is the copy safe if bob disconnects at this very
+      moment?} \code{target} is a \code{shared_ptr}, so bob's
+      \code{Connection} (and its fd) stays alive until we are done; the fd
+      number cannot be given to another client in between
+      (Section~\ref{sec:race-fd}).
+    \item \textbf{Who calls \fn{kickUser}?} The main thread. That is fine:
+      it holds no other lock when it calls it.
+  \end{itemize}
+\end{ideabox}
+
+% ---------------------------------------------------------------------
+\section{Disconnect idle clients after a timeout (harder: errno and socket options)}
+\label{sec:mod-idle}
+
+Goal: a logged-in client that sends nothing for \code{IDLE_SECONDS} is told
+why and disconnected. This uses the \emph{receive} timeout,
+\code{SO_RCVTIMEO}, the twin of the send timeout the project already uses.
+
+\textbf{server.cpp}, below the \code{stopRequested} line:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+// NEW: disconnect a logged-in client that sends nothing for this long.
+const int IDLE_SECONDS = 3;   // 3 for testing; use e.g. 300 for real
+\end{lstlisting}
+
+\textbf{server.cpp}, in \fn{clientThread}, replace step 2:
+
+\begin{lstlisting}[style=cpp,numbers=none]
+    if (!me.empty()) {
+        // NEW: recv() now fails with EAGAIN after IDLE_SECONDS of silence.
+        timeval idle;
+        idle.tv_sec = IDLE_SECONDS;
+        idle.tv_usec = 0;
+        setsockopt(conn->fd, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof(idle));
+
+        while (true) {
+            errno = 0;                                   // NEW: so we can tell WHY recvLine failed
+            if (!recvLine(conn->fd, line)) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {               // NEW: timed out
+                    sendTo(conn, "SHUTDOWN Disconnected after " +
+                                 std::to_string(IDLE_SECONDS) + " s of inactivity.");
+                    logEvent(me + " timed out");
+                }
+                break;
+            }
+            if (!handleCommand(conn, me, line)) break;   // false = QUIT
+        }
+        logoutUser(me);
+    }
+\end{lstlisting}
+
+Tested: a client that logged in, sent \code{LIST}, waited 2 seconds and sent
+\code{LIST} again was disconnected 5.0 seconds after login, i.e.\ 3 seconds
+after its \emph{last} command, and received \code{SHUTDOWN Disconnected
+after 3 s of inactivity.}; the server logged \code{eve timed out} and
+\code{eve disconnected}. \code{make test} still passes (the tests call
+\fn{handleCommand} directly, not \fn{clientThread}).
+
+\begin{ideabox}[the subtle points]
+  \begin{itemize}
+    \item \textbf{Why \code{errno = 0} before each read?} \fn{recvLine}
+      returns \code{false} in three cases: the peer closed (\fn{recv}
+      returns 0, which does \emph{not} set \code{errno}), an error or
+      timeout (\fn{recv} returns $-1$ and sets \code{errno}), or a line
+      over 4096 bytes. \code{errno} is only meaningful right after a call
+      that failed, and keeps stale values otherwise; for example a timed
+      out \fn{sendTo} inside \fn{handleCommand} leaves \code{EAGAIN} in it.
+      Clearing it first means \code{EAGAIN} here really comes from this
+      \fn{recv}.
+    \item \textbf{Is \code{errno} shared between threads?} No. Each thread
+      has its own \code{errno} (it is thread-local), so other client
+      threads cannot disturb it.
+    \item \textbf{Why does the timer restart after each command?}
+      \code{SO_RCVTIMEO} limits how long \emph{one} \fn{recv} call may
+      wait for data. Each byte that arrives ends that wait, and the next
+      call waits afresh.
+    \item \textbf{Why only after login?} The option is set after step 1,
+      so a client sitting at the login stage is not affected. To cover
+      that too, set it before step 1.
+  \end{itemize}
+\end{ideabox}
+
+% ---------------------------------------------------------------------
+\section{Small one-line changes}
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}p{3.6cm}X}
+\toprule
+\textbf{Request} & \textbf{Where} & \textbf{Change} \\ \midrule
+Change how incoming messages look, e.g. \code{[alice]: hi} & \file{client.cpp}, \fn{receiverThread}, \code{MSG} branch & \code{printLine("[" + sender + "]: " + text);} \\
+Change the port & \file{common.h} & \code{const int PORT = 6000;} then \code{make} on \emph{every} machine \\
+Change the send timeout & \file{commands.h} & \code{const int SEND_TIMEOUT_MS = 5000;} \\
+Add a user & \file{users.txt} & add a line, restart the server \\
+Change an error message & \file{commands.cpp} & edit the string in the matching \code{sendTo(conn, "ERR ...")} \\
+Change the shutdown message & \file{server.cpp}, end of \code{main} & \code{"SHUTDOWN Server shutting down..."} \\
+Show the online count on the server's \code{users} command & \file{server.cpp}, keyboard branch & \code{logEvent("Online (" + std::to_string(names.size()) + "): " + list);} \\
+\bottomrule
+\end{tabularx}
+\end{center}

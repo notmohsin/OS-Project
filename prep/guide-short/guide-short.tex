@@ -1,0 +1,400 @@
+% =====================================================================
+% guide-short.tex  -  Concise code guide (Group 3)
+% Build: cd ~/Projects/OS-Guide-Short && pdflatex guide-short.tex (twice)
+% Code listings are read from the repository root (../../) with their real line numbers.
+% =====================================================================
+\documentclass[10pt,a4paper]{article}
+\usepackage[a4paper,margin=1.9cm,headheight=13pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[table]{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{multicol}
+\usepackage[colorlinks=true,linkcolor=blue!50!black]{hyperref}
+\hypersetup{pdftitle={Concise Code Guide: Multi-User Messaging Application}}
+
+\definecolor{codebg}{HTML}{F6F7F9}
+\definecolor{key}{HTML}{1F4E9A}
+\definecolor{note}{HTML}{8A4B08}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\setlength{\emergencystretch}{3em}
+\tolerance=1500
+\setlist{itemsep=0.1em,topsep=0.2em}
+\titleformat{\section}{\normalfont\Large\bfseries\color{key}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{1.2em}{0.5em}
+\titlespacing*{\subsection}{0pt}{0.9em}{0.3em}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small Concise Code Guide --- Group 3}
+\fancyhead[R]{\small\nouppercase{\leftmark}}
+\fancyfoot[C]{\small\thepage}
+
+\lstset{language=C++,basicstyle=\ttfamily\footnotesize,keywordstyle=\color{key}\bfseries,
+  commentstyle=\color{gray}\itshape,stringstyle=\color{note},numbers=left,
+  numberstyle=\tiny\color{gray},numbersep=6pt,backgroundcolor=\color{codebg},frame=single,
+  rulecolor=\color{gray!40},xleftmargin=14pt,breaklines=true,columns=fullflexible,
+  keepspaces=true,showstringspaces=false,upquote=true,
+  morekeywords={nullptr,ssize_t,size_t,sig_atomic_t,sigset_t}}
+\newcommand{\src}[3]{\lstinputlisting[firstline=#2,lastline=#3,firstnumber=#2,
+  title={\scriptsize\ttfamily #1, lines #2--#3}]{../../#1}}
+\newcommand{\cmd}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\file}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fn}[1]{\texttt{\detokenize{#1}()}}
+\newcommand{\why}[1]{\par\textcolor{note}{\textbf{Why:}} #1\par}
+
+\tikzset{b/.style={draw,rounded corners=2pt,align=center,font=\footnotesize,inner sep=3pt,fill=#1},b/.default=white,
+  ar/.style={-{Stealth[length=2mm]},thick}}
+
+\begin{document}
+
+\begin{center}
+{\LARGE\bfseries Multi-User Messaging Application}\\[3pt]
+{\large Concise Code Guide \quad\textbullet\quad Group 3: Mohsin, Nakul, Sahil, Soummil}\\[2pt]
+{\small Everything you need for the demo, in a few pages. The full 111-page guide has the details.}
+\end{center}
+
+{\small\setcounter{tocdepth}{1}\begin{multicols}{2}\tableofcontents\end{multicols}}
+
+% =====================================================================
+\section{The system in one page}
+
+\begin{center}
+\begin{tikzpicture}[node distance=3mm and 10mm]
+  \node[b=blue!8] (cm) {main thread\\\scriptsize keyboard $\to$ socket};
+  \node[b=orange!10, below=of cm] (cr) {receiver thread\\\scriptsize socket $\to$ screen};
+  \node[draw=blue!60,thick,rounded corners,fit=(cm)(cr),inner sep=4pt,label={[font=\footnotesize\bfseries]above:client (one per user)}] (c) {};
+  \node[b=blue!8, right=2.6cm of cm, text width=4.4cm] (sm) {main thread: \texttt{select()} on listen socket + keyboard, \texttt{accept()}, reap threads, shutdown};
+  \node[b=orange!10, below=of sm, text width=4.4cm] (st) {one thread per client:\\\texttt{handleLogin} / \texttt{handleCommand}};
+  \node[b=green!10, right=8mm of sm, text width=2.6cm] (ou) {onlineUsers\\\scriptsize\ttfamily [onlineMutex]};
+  \node[b=green!10, below=of ou, text width=2.6cm] (ms) {messages\\\scriptsize\ttfamily [storageMutex]};
+  \node[draw=orange!70!black,thick,rounded corners,fit=(sm)(st)(ou)(ms),inner sep=4pt,label={[font=\footnotesize\bfseries]above:server (one process)}] (s) {};
+  \node[b=gray!10, below=6mm of ms] (f) {messages.txt\\users.txt};
+  \draw[ar,<->] (c.east) -- node[above,font=\scriptsize]{TCP 5555} (st.west);
+  \draw[ar] (ms) -- (f);
+\end{tikzpicture}
+\end{center}
+
+\begin{itemize}
+  \item \textbf{Two programs.} \cmd{server} (one copy, owns all data) and \cmd{client} (one per user, stores nothing).
+  \item \textbf{Talk over TCP port 5555}, one text line per message, e.g.\ \cmd{SEND bob hi}.
+  \item \textbf{Threads.} Server: 1 main + 1 per client (5 clients = 6 threads). Client: 2 (keyboard and network).
+  \item \textbf{Data.} \cmd{users.txt} (who may log in) and \cmd{messages.txt} (all messages), in the folder the server is started from.
+  \item \textbf{Safety.} Each shared structure has a mutex; mutexes are always taken in one fixed order, so no deadlock.
+\end{itemize}
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{>{\ttfamily}l l X l}
+\toprule
+\textrm{\textbf{File}} & \textbf{Area} & \textbf{Contains} & \textbf{Owner} \\ \midrule
+common.h & Networking & port, \fn{sendLine}, \fn{recvLine}, \fn{trim}, \fn{splitFirstWord} & Mohsin \\
+server.cpp & Threads + signals & listen socket, \fn{select} loop, thread per client, shutdown & Mohsin \\
+client.cpp & Client & CLI loop, receiver thread & Nakul \\
+commands.h/.cpp & Commands & \code{Connection}, LOGIN/SEND/GET/DELETE/LIST/QUIT, online list & Sahil \\
+storage.h/.cpp & Database & load, save (append), history, delete, unread & Sahil \\
+tests.cpp & Tests & 55 checks in 7 groups & Soummil \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% =====================================================================
+\section{OS concepts: what and where}
+
+\begin{center}\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{>{\bfseries}p{2.6cm}X>{\raggedright\arraybackslash}p{3.4cm}}
+\toprule
+\textbf{Concept} & \textbf{In our project} & \textbf{Where} \\ \midrule
+Processes & Server and clients are separate processes; they share nothing except sockets. When a client dies, the kernel closes its socket and the server sees end-of-file. & \fn{clientThread} \\
+Threads & One thread per client; client has keyboard + receiver threads. Finished threads are \fn{join}ed (like \fn{waitpid} for zombie processes). & \fn{startClientThread}, \fn{reapFinishedThreads} \\
+Synchronization & Mutexes with \cmd{lock_guard}; check-and-act in one critical section; fixed lock order prevents deadlock. & \file{commands.cpp}, \file{storage.cpp} \\
+IPC & TCP sockets: \fn{socket}, \fn{bind}, \fn{listen}, \fn{accept}, \fn{connect}, \fn{send}, \fn{recv}. Lines end in \texttt{\textbackslash n} (framing). & \file{common.h}, \code{main}s \\
+I/O & \fn{select} waits on several fds with a timeout; \code{SO_SNDTIMEO} stops a send blocking forever. & server main loop \\
+File system & Flat files; append (\code{O_APPEND}) for new messages; temp file + atomic \fn{rename} for rewrites. & \file{storage.cpp} \\
+Signals & Ctrl+C handler only sets a flag; client threads block SIGINT so it reaches the main thread; SIGPIPE ignored. & \file{server.cpp} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Five ideas to be able to explain:}
+\begin{enumerate}
+  \item \textbf{Race condition}: result depends on thread timing. Fix: put the check and the action in \emph{one} critical section (e.g.\ ``is alice online? if not, add her'').
+  \item \textbf{Deadlock} needs 4 conditions (mutual exclusion, hold-and-wait, no preemption, circular wait). We break \emph{circular wait} with a fixed lock order.
+  \item \textbf{TCP is a byte stream}: no message boundaries, so we end each message with a newline and read up to it.
+  \item \textbf{Signal handlers} can interrupt any instruction, so they may only set a \code{volatile sig_atomic_t} flag; the main loop does the real work.
+  \item \textbf{Blocking I/O} sleeps the thread (no CPU used); a timeout bounds how long it can wait.
+\end{enumerate}
+
+% =====================================================================
+\section{Protocol}
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{>{\ttfamily}l>{\ttfamily}l X}
+\toprule
+\textrm{\textbf{User types}} & \textrm{\textbf{Client sends}} & \textbf{Server replies} \\ \midrule
+connect <ip> alice & LOGIN alice & \code{OK Welcome...}, \code{INFO} unread count, unread \code{MSG}s; or \code{ERR} \\
+sendmessage bob hi & SEND bob hi & sender: \code{OK delivered / offline} or \code{ERR}; bob: \code{MSG alice hi} \\
+getmessages bob & GET bob & \code{INFO} lines (history) \\
+deletemessages bob & DELETE bob & \code{OK Deleted N message(s)} \\
+getuserlist & LIST & \code{INFO Online users (N): ...} \\
+shutdown & QUIT & \code{OK Goodbye!} \\
+ & & \code{SHUTDOWN ...} when the server stops \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Rules: the first word is the type; the free text is always last (so it may contain spaces and \code{|}); usernames are one word. The client prints \code{OK}/\code{INFO} as-is, \code{ERR} as ``Error: \ldots'', \code{MSG} as ``Message from x: \ldots''.
+
+% =====================================================================
+\section{\texttt{common.h}: send and receive one line}
+
+\src{common.h}{67}{99}
+\begin{itemize}
+  \item \fn{sendLine}: \fn{send} may send only \emph{part} of the data, so it loops. \code{MSG_NOSIGNAL} stops a dead client from killing us with SIGPIPE. \code{EINTR} (interrupted by a signal) means retry.
+  \item \fn{recvLine}: reads \emph{one byte} at a time until \texttt{\textbackslash n}, so it never reads past a line. \fn{recv} returning \textbf{0 means the other side closed}. Lines over 4096 chars are rejected.
+  \item \fn{splitFirstWord}: \code{"SEND bob hi there"} $\to$ \code{"SEND"} + \code{"bob hi there"}. Used to parse everything.
+\end{itemize}
+
+% =====================================================================
+\section{\texttt{storage.cpp}: the database}
+
+\textbf{Design:} all messages live in a \code{vector} in memory and in \file{messages.txt}, one per line as \code{from|to|unread|text}. One mutex, \code{storageMutex}, protects both.
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{>{\ttfamily}l X}
+\toprule
+\textrm{\textbf{Function}} & \textbf{What it does} \\ \midrule
+initStorage() & Load \file{users.txt} and \file{messages.txt}; rewrite the file cleanly. Called once, before any thread exists. \\
+isValidUser() & Is the name in \file{users.txt}? No lock: the list never changes after start-up. \\
+saveMessage() & Add to the vector and \textbf{append} one line to the file. \\
+getConversation() & Return a \emph{copy} of all messages between two users (copy, so the lock can be released). \\
+deleteConversation() & Keep all other messages; rewrite the file. \\
+takeUnreadMessages() & Find unread messages for a user \emph{and} mark them read, under one lock (so never shown twice). \\
+writeAllToDisk() & Write \file{messages.txt.tmp}, then \fn{rename} it over the real file. \fn{rename} is atomic: a crash never leaves a half file. \\
+formatMessage() / parseMessage() & Message $\leftrightarrow$ line. Only the first three \code{|} split, so text may contain \code{|}. Bad lines are skipped. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\src{storage.cpp}{157}{170}
+\why{\code{lock_guard} locks now and unlocks automatically at the closing brace, even on early return. Without the lock, two threads calling \code{push_back} together could corrupt the vector.}
+
+% =====================================================================
+\section{\texttt{commands.cpp}: handling commands}
+
+\subsection{\texttt{Connection}: one per client socket}
+\src{commands.h}{42}{56}
+\begin{itemize}
+  \item \code{writeMutex}: \textbf{one lock per client}. Only one thread writes to bob's socket at a time (no garbled lines), and a slow bob only delays writes \emph{to bob}.
+  \item The socket is closed in the destructor, when the \textbf{last} \code{shared_ptr} to it goes away. So a socket number can't be reused by a new client while another thread is still sending to the old one.
+  \item The constructor sets \code{SO_SNDTIMEO} = 2\,s: a send to a client that stopped reading gives up instead of blocking forever.
+\end{itemize}
+
+\subsection{Sending}
+\src{commands.cpp}{86}{102}
+If a send fails or times out, \fn{shutdown} the socket: that wakes the client's own thread from \fn{recv}, which logs the user out.
+
+\subsection{\texttt{handleLogin()}}
+\src{commands.cpp}{144}{164}
+\begin{enumerate}
+  \item Check the name is one word and in \file{users.txt}.
+  \item \textbf{Lock this connection's write lock} until the welcome and unread messages are sent, so no chat message can arrive before \code{OK Welcome} (the client would think the login failed).
+  \item Under \code{onlineMutex}, as \textbf{one step}: is the name online? If not, add it and collect its unread messages. So of 5 simultaneous logins as ``carol'', exactly one wins.
+  \item Send \code{OK Welcome}, the unread count, and each unread message.
+\end{enumerate}
+
+\subsection{\texttt{handleCommand()}: SEND}
+\src{commands.cpp}{211}{230}
+\begin{itemize}
+  \item Look up the receiver \textbf{and} save the message under \code{onlineMutex} together. A login also inserts + collects unread under the same lock, so a message is either collected at login or delivered live; it can never fall in between and be missed.
+  \item \code{toConn} is a \emph{copy} of bob's \code{shared_ptr}: bob's socket stays open while we send, even if he disconnects now.
+  \item The lock is released \textbf{before} sending. Never send while holding \code{onlineMutex} (that would break the lock order).
+\end{itemize}
+The other commands are simple: \textbf{GET} copies the history and sends it line by line; \textbf{DELETE} calls \fn{deleteConversation}; \textbf{LIST} copies the online names; \textbf{QUIT} replies and returns \code{false} to end the session.
+
+% =====================================================================
+\section{\texttt{server.cpp}: threads and signals}
+
+\subsection{One thread per client}
+\src{server.cpp}{87}{127}
+Every way a client leaves (QUIT, crash, \code{kill -9}, network loss, server stop) makes \fn{recvLine} or \fn{handleCommand} return false, so \fn{logoutUser} always runs. At the end the thread adds its id to \code{finishedThreads} so the main thread can join it.
+
+\subsection{Starting a thread with signals blocked}
+\src{server.cpp}{140}{150}
+\why{A new thread copies its creator's signal mask. Client threads block SIGINT/SIGTERM, so the kernel delivers Ctrl+C to the \emph{main} thread, interrupting its \fn{select} immediately.}
+
+\subsection{Main loop}
+\src{server.cpp}{217}{231}
+Each turn: join finished threads (no ``zombie'' threads pile up), then \fn{select} waits up to 1\,s for a new connection or a keyboard line. The timeout lets the loop re-check \code{stopRequested}. A new connection is \fn{accept}ed, wrapped in a \code{Connection}, registered, and given its own thread.
+
+\subsection{Signals and shutdown}
+\src{server.cpp}{178}{184}
+\src{server.cpp}{276}{292}
+\begin{enumerate}
+  \item Ctrl+C $\to$ \fn{onSignal} sets \code{stopRequested = 1} (nothing else: a handler must not lock or send).
+  \item The loop exits; copy the connection list, release the lock.
+  \item Send \code{SHUTDOWN} to every client, then \fn{shutdown} each socket (wakes its thread).
+  \item \fn{join} every thread; print ``Bye!''. \textbf{Never join while holding a lock} the threads need.
+\end{enumerate}
+
+% =====================================================================
+\section{\texttt{client.cpp}: two threads}
+
+\begin{itemize}
+  \item \textbf{Main thread}: reads the keyboard, translates commands into protocol lines, sends them. It never waits for replies.
+  \item \textbf{Receiver thread}: reads lines from the server and prints them; on \code{SHUTDOWN} or a lost connection it ends the program.
+  \item \textbf{Socket}: main only writes, receiver only reads, so no lock is needed. \textbf{Screen}: both print, so \code{printMutex}.
+  \item \textbf{Login}: main thread sends \code{LOGIN} and reads the first reply itself, before starting the receiver. Not \code{OK} $\to$ \code{exit(1)}.
+\end{itemize}
+\src{client.cpp}{71}{74}
+\why{The receiver ends the process while the main thread is stuck in \code{getline} holding \code{std::cin}'s lock. \code{exit()} would wait for that lock (the client froze in testing); \code{_exit()} ends immediately. The kernel still closes the socket.}
+
+% =====================================================================
+\section{Concurrency summary}
+
+\begin{multicols}{2}
+\textbf{Locks and what they protect}\par
+\small
+\begin{tabular}{@{}>{\ttfamily}l l@{}}
+storageMutex & messages + file \\
+onlineMutex & online users map \\
+writeMutex & one client's socket \\
+logMutex & server console \\
+connMutex & open connections \\
+finishedMutex & finished threads \\
+printMutex & client screen \\
+\end{tabular}
+
+\columnbreak
+\normalsize
+\textbf{Lock order} (only ever go down):\par
+\begin{tikzpicture}[node distance=1.5mm]
+  \node[b=red!6, minimum width=3.6cm] (a) {1. writeMutex};
+  \node[b=red!6, minimum width=3.6cm, below=of a] (b) {2. onlineMutex};
+  \node[b=red!6, minimum width=3.6cm, below=of b] (c) {3. storageMutex};
+  \node[b=red!6, minimum width=3.6cm, below=of c] (d) {4. logMutex};
+\end{tikzpicture}\par
+\small Never two writeMutexes at once. connMutex, finishedMutex, printMutex are always taken alone.
+\end{multicols}
+
+\textbf{Why no deadlock:} a deadlock needs a cycle of threads each waiting for a lock the next one holds. If every thread only waits for a \emph{lower} lock than it holds, the numbers would have to keep growing round the cycle and return to the start: impossible.
+
+\begin{center}\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.4cm}X}
+\toprule
+\textbf{Race prevented} & \textbf{How} \\ \midrule
+Same user logs in twice & check + insert in one \code{onlineMutex} section \\
+Corrupted message list & every storage function locks \code{storageMutex} \\
+Garbled lines on a socket & every write holds that client's \code{writeMutex} \\
+Unread shown twice & find + mark read in one lock \\
+Message missed at login & lookup + save, and insert + collect, both under \code{onlineMutex} \\
+Message before ``Welcome'' & new user's write lock held during login \\
+Message to wrong user & socket closed only when the last \code{shared_ptr} is gone \\
+One stuck client freezes all & per-client locks + 2\,s send timeout \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% =====================================================================
+\section{Tests}
+
+Run \code{make test}: \textbf{55 passed, 0 failed}. No network needed: \fn{socketpair} makes two connected sockets in one process; one end is the ``client'', the other is given to the server code.
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{l X r}
+\toprule
+\textbf{Group} & \textbf{Checks} & \textbf{\#} \\ \midrule
+1 String helpers & splitting, trimming & 5 \\
+2 File format & \code{|} in text, bad lines rejected & 4 \\
+3 Storage & history, unread once, survives restart, delete & 12 \\
+4 Commands & every command and error & 26 \\
+5 Concurrency & 500 parallel saves; 5 parallel logins $\to$ 1 wins & 3 \\
+6 Stuck client & others answered fast; sender times out; stuck client dropped & 3 \\
+7 Login races & 200 rounds: welcome first, no message lost & 2 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% =====================================================================
+\section{Demo cheat sheet}
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+Build \& test & \code{make && make test} \\
+Start server & \code{./server} (from the project folder, in the foreground) \\
+Start client & \code{./client}, then \code{connect <server-ip> alice} \\
+Find server IP & \code{hostname -I}; open the port: \code{sudo ufw allow 5555/tcp} \\
+Stop server & Ctrl+C, or type \code{quit}, or \code{kill <pid>} $\to$ all clients get ``Server shutting down\ldots'' \\
+Who is online (server) & type \code{users} in the server window \\
+Messages saved in & \file{messages.txt} in the server's folder (\code{from|to|unread|text}) \\
+Valid users & \file{users.txt}: alice, bob, carol, dave, eve, frank \\
+Talk raw protocol & \code{nc 127.0.0.1 5555}, then \code{LOGIN alice}, \code{LIST}, \ldots \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Demo order:} 5 clients connect $\to$ \code{getuserlist} $\to$ live message $\to$ 4 people message alice at once $\to$ invalid user $\to$ duplicate login rejected $\to$ message to offline frank $\to$ \code{getmessages} / \code{deletemessages} $\to$ a client \code{shutdown} $\to$ Ctrl+C the server $\to$ restart, frank logs in and gets his message $\to$ \code{make test}.
+
+% =====================================================================
+\section{Quick answers}
+
+\begin{multicols}{2}
+\small
+\textbf{Threads on the server?} 1 + one per client.
+
+\textbf{Why 2 client threads?} Keyboard and network both block; one thread can't wait on both.
+
+\textbf{How is a dead client noticed?} \fn{recv} returns 0; works even for \code{kill -9}, because the kernel closes its socket.
+
+\textbf{Without \code{onlineMutex}?} The map could be corrupted; two logins as one user could both succeed.
+
+\textbf{Without the write locks?} Two threads' bytes could mix on one socket.
+
+\textbf{Why one write lock per client?} With one global lock, a client that stops reading blocks everyone.
+
+\textbf{How is deadlock avoided?} Fixed lock order; no circular wait.
+
+\textbf{Why \fn{select}?} Main thread waits for new clients \emph{and} the keyboard; the timeout lets it see Ctrl+C.
+
+\textbf{Is it non-blocking?} Client sockets block (one thread each); every blocking call is bounded: \fn{select} timeout, send timeout, \fn{shutdown} wakes \fn{recv}.
+
+\textbf{Why does the handler only set a flag?} It can interrupt code holding a lock; locking there could deadlock.
+
+\textbf{Why ignore SIGPIPE?} Writing to a closed socket would kill the server.
+
+\textbf{Where do messages go if the receiver is offline?} Saved with \code{unread=1}; shown at next login, then set to 0.
+
+\textbf{Crash while saving?} Appends lose at most one line; rewrites use temp file + atomic \fn{rename}.
+
+\textbf{Why flat files?} Allowed by the spec, no library, easy to inspect.
+
+\textbf{What would you improve?} SQLite, \fn{fsync}, \fn{epoll} for thousands of users, passwords.
+\end{multicols}
+
+% =====================================================================
+\section{Adding a command (practice)}
+
+Two branches, nothing else. \textbf{client.cpp}, above \code{else if (command == "help")}:
+\begin{lstlisting}[numbers=none]
+        else if (command == "whoami") {
+            sendLine(fd, "WHOAMI");
+        }
+\end{lstlisting}
+\textbf{commands.cpp}, above \code{// ---- anything else ----}:
+\begin{lstlisting}[numbers=none]
+    else if (command == "WHOAMI") {
+        sendTo(conn, "INFO You are logged in as " + me + ".");
+    }
+\end{lstlisting}
+Then \code{make}. For a command that sends to \emph{other} users (e.g.\ broadcast): copy their \code{ConnPtr}s under \code{onlineMutex}, \textbf{release it}, then \fn{sendTo} each one.
+
+\end{document}

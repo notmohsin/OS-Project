@@ -1,0 +1,259 @@
+% =====================================================================
+\chapter{\texttt{storage.h} / \texttt{storage.cpp}: the Database}
+\label{ch:storage}
+% =====================================================================
+
+This is the ``server-side database'' of the specification, implemented
+with flat files, which the specification explicitly allows. It knows
+nothing about sockets or users being online: it only stores and returns
+messages. All its functions are thread-safe.
+
+\section{The interface: \texttt{storage.h}}
+
+\src{storage.h}{1}{63}
+
+\begin{itemize}
+  \item \textbf{The file format} (lines 8--17): one message per line,
+    \code{from|to|unread|text}. The \code{unread} flag is how offline
+    delivery works: a message for someone who is offline is stored with
+    \code{1}; at their next login it is shown and changed to \code{0}.
+  \item \textbf{\code{struct Message}} (lines 30--35): plain data, four
+    fields. A \code{struct} with no methods is the simplest possible
+    record type.
+  \item \textbf{The functions} (lines 39--61) are the \emph{only} way the
+    rest of the program can reach the messages. The data itself is hidden
+    in \file{storage.cpp}. This is information hiding, and, as
+    Section~\ref{sec:sync} explained, it turns the file into a
+    \emph{monitor}.
+  \item \fn{formatMessage} and \fn{parseMessage} are public only so the
+    unit tests can test them directly (line 59 says so).
+\end{itemize}
+
+\section{The shared data}
+
+\src{storage.cpp}{1}{41}
+
+\begin{itemize}
+  \item \textbf{Design} (lines 5--11): the whole file lives in memory as
+    a \code{std::vector}. Reads come from memory; new messages are
+    appended to the file; changes to old messages rewrite it.
+  \item \textbf{Synchronization} (lines 13--21): one mutex,
+    \code{storageMutex}, protects both the vector and the file. Every
+    public function that touches them starts with a \code{lock_guard}.
+  \item \textbf{Lock rule} (lines 23--26): \code{storageMutex} is level 3
+    in the global lock order (Chapter~\ref{ch:concurrency}). A caller may
+    already hold \code{onlineMutex} (level 2) when it calls into this
+    file, which is allowed because $2 < 3$. While holding
+    \code{storageMutex}, this file never takes any other lock, so the
+    order can never be broken from here.
+  \item \textbf{\code{static}} (lines 38--41) at file scope means
+    ``visible only inside this \file{.cpp} file''. No other file can touch
+    \code{messages} without going through the locked functions. The
+    compiler enforces the monitor rule for us.
+  \item \code{validUsers} (line 38) is written once at start-up and only
+    read afterwards, so it needs no lock (lines 20--21).
+\end{itemize}
+
+\section{\texttt{formatMessage()} and \texttt{parseMessage()}}
+
+\src{storage.cpp}{43}{71}
+
+\paragraph{\fn{formatMessage}} glues the four fields together with
+\code{|}. The \code{?:} operator turns the \code{bool} into \code{"1"} or
+\code{"0"}.
+
+\paragraph{\fn{parseMessage}} does the reverse, defensively:
+\begin{description}
+  \item[56--61] Find the first three \code{|} characters. Each
+    \code{find('|', start)} searches from just after the previous one. If
+    any is missing, the line is not a valid message: return \code{false}
+    and the caller skips it.
+  \item[63--64] The flag must be exactly \code{"0"} or \code{"1"}.
+  \item[66--69] Cut out the fields with \code{substr(position, length)}.
+    The text is \emph{everything after the third bar}, so it may contain
+    more \code{|} characters: \code{alice|bob|1|a | b} parses to the text
+    \code{"a | b"}.
+  \item[70] Both names must be non-empty.
+\end{description}
+
+\begin{ideabox}[robust parsing]
+  A corrupted or hand-edited line never crashes the server and never
+  produces a half-filled message: it is simply skipped. The unit tests
+  check this with \code{"garbage line"} and with a bad flag.
+\end{ideabox}
+
+\section{Writing to disk}
+
+\subsection{\texttt{writeAllToDisk()}: crash-safe rewrite}
+
+\src{storage.cpp}{73}{90}
+
+\begin{description}
+  \item[75] ``Caller must already hold \code{storageMutex}'': this
+    function is \code{static} (private) and is only called from functions
+    that have already locked. It does not lock itself, because locking a
+    \code{std::mutex} twice in the same thread is a self-deadlock.
+  \item[82--83] Open \file{messages.txt.tmp} for writing. An
+    \code{std::ofstream} opened like this uses the flags
+    \code{O_WRONLY|O_CREAT|O_TRUNC}: create the file, or empty it if it
+    exists.
+  \item[84] If it cannot be opened (no permission, disk full), give up
+    quietly. The data is still in memory, so the server keeps working; it
+    just isn't saved.
+  \item[85--87] Write every message, one line each.
+  \item[88] \fn{close} flushes \code{ofstream}'s user-space buffer into
+    the kernel (a \fn{write} system call).
+  \item[89] \fn{rename} atomically replaces the old file with the new one
+    (Section~\ref{sec:files}). At every moment, \file{messages.txt} is
+    either the complete old version or the complete new version.
+\end{description}
+
+\begin{warnbox}[why not write \texttt{messages.txt} directly?]
+  \code{std::ofstream out("messages.txt")} empties the file the moment it
+  is opened. If the server were killed while writing, the history would be
+  gone. With the temporary file, a crash leaves at worst a stray
+  \file{messages.txt.tmp}; the real file is untouched.
+\end{warnbox}
+
+\subsection{\texttt{appendToDisk()}: one line at the end}
+
+\src{storage.cpp}{92}{104}
+
+\begin{description}
+  \item[101] \code{std::ios::app} opens the file with \code{O_APPEND}
+    (and \code{O_CREAT}). With \code{O_APPEND} the kernel moves the write
+    position to the current end of the file \emph{atomically, before every
+    write}. Even if another process appended to the same file, our line
+    could not overwrite theirs.
+  \item[103] One short line. The cost does not depend on how many
+    messages are already stored, unlike a full rewrite.
+  \item[104] The closing brace destroys \code{out}, whose destructor closes
+    the file and hands the data to the kernel.
+\end{description}
+
+\begin{osbox}[append versus rewrite]
+  An earlier version rewrote the entire file for every new message. That
+  is $O(n)$ work per message: a code review measured about 4\,000 messages
+  per 2 seconds on an empty history, dropping to about 700 per 2 seconds
+  after half a minute of flooding. Appending is $O(1)$ per message. A full
+  rewrite is still needed when \emph{old} lines change (delete, mark as
+  read), because a file cannot have lines removed from its middle.
+\end{osbox}
+
+\section{\texttt{isBetween()}}
+
+\src{storage.cpp}{106}{112}
+
+A conversation is ``all messages from $a$ to $b$ \emph{or} from $b$ to
+$a$''. Both \fn{getConversation} and \fn{deleteConversation} use this, so
+the definition lives in one place.
+
+\section{\texttt{initStorage()}}
+
+\src{storage.cpp}{114}{148}
+
+\begin{description}
+  \item[119] It locks, even though at start-up no other thread exists yet.
+    The tests call it again and again (to reset), and locking costs
+    nothing, so it is always safe.
+  \item[120--122] Forget any previous data and remember the path.
+  \item[126--127] If \file{users.txt} cannot be opened, return
+    \code{false}; \code{main} prints an error and exits. (The usual cause
+    is starting the server from another directory: the file name is
+    relative to the \emph{current working directory} of the process.)
+  \item[129--132] Read line by line, trim, skip blank lines and comments
+    (\texttt{\#}).
+  \item[135--139] Load every valid message. If \file{messages.txt} does
+    not exist yet (first run), \code{msgs} is simply in a failed state and
+    the loop runs zero times: no special case needed.
+  \item[146] Write the file back once. This creates it on the first run,
+    and it removes any broken line. In particular, if the server was killed
+    in the middle of an append, the last line might be cut off without its
+    newline; rewriting it cleanly guarantees that the next append starts
+    on a fresh line instead of being glued onto the broken one.
+  \item[147] A server with no valid users is useless, so that also counts
+    as failure.
+\end{description}
+
+\section{\texttt{isValidUser()}}
+
+\src{storage.cpp}{150}{155}
+
+\code{std::find} walks the vector and returns an iterator to the match, or
+\code{end()} if there is none. No lock: \code{validUsers} never changes
+once client threads exist. (With only a handful of users, a linear search
+is as fast as anything else.)
+
+\section{\texttt{saveMessage()}}
+
+\src{storage.cpp}{157}{170}
+
+Lock, build the \code{Message}, add it to memory, append it to the file.
+Memory and file are updated under the same lock, so they can never
+disagree. Callers decide whether the message is \code{unread}: the
+\code{SEND} handler passes \code{true} when the receiver is offline.
+
+\section{\texttt{getConversation()}}
+
+\src{storage.cpp}{172}{183}
+
+\begin{ideabox}[return a copy, not a reference]
+  The function returns a new vector holding \emph{copies} of the matching
+  messages. When it returns, the lock is released, and the caller then
+  sends the lines to the client, which may take a while. If we returned
+  references or pointers into \code{messages}, another thread could
+  modify or reallocate the vector while the caller was still using them.
+  Copying under the lock and then working on the copy without the lock is
+  a pattern used throughout this project.
+\end{ideabox}
+
+\section{\texttt{deleteConversation()}}
+
+\src{storage.cpp}{185}{199}
+
+Build a new vector of the messages to \emph{keep}, count the others, and
+replace the old vector (line 196). The history is shared: deleting
+alice$\leftrightarrow$bob removes it for bob too. The file is only
+rewritten if something was actually deleted (line 197).
+
+\section{\texttt{takeUnreadMessages()}}
+
+\src{storage.cpp}{201}{217}
+
+\begin{description}
+  \item[209] \texttt{Message\& m}, a \emph{reference}, so that line 212
+    changes the message inside the vector, not a copy.
+  \item[210--213] For each unread message to this user: copy it into the
+    result, then mark the original as read.
+  \item[215] Save the changed flags (only if something changed).
+\end{description}
+
+\begin{osbox}[atomic ``find and mark'']
+  Finding the unread messages and marking them read happen \emph{under
+  one lock}. If they were two separate locked steps (``get unread'', then
+  ``mark read''), two threads could both get the same messages before
+  either marked them, and the user would see them twice. Doing a
+  read-modify-write as one critical section is the standard cure for
+  this kind of race.
+\end{osbox}
+
+\section{Complexity and limits}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\textbf{Operation} & \textbf{Cost ($n$ = number of stored messages)} \\ \midrule
+\fn{saveMessage} & $O(1)$ memory + one append \\
+\fn{getConversation} & $O(n)$ scan of memory, no disk I/O \\
+\fn{deleteConversation} & $O(n)$ scan + full rewrite \\
+\fn{takeUnreadMessages} & $O(n)$ scan + full rewrite if anything was unread \\
+\fn{initStorage} & $O(n)$ read + one rewrite \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+All messages are kept in memory, so the history is limited by RAM. For a
+class demo (thousands of messages) this is instant. A production system
+would use a real database (for example SQLite) with an index on the
+sender and receiver.

@@ -1,0 +1,109 @@
+%% beamerthemeFLAME.sty
+%% An UNOFFICIAL Beamer theme for FLAME University, Pune.
+%% Not endorsed by FLAME University.
+%%
+%% Copyright (C) 2026 Sheikh Mohsin
+%% This work may be distributed and/or modified under the conditions of the
+%% LaTeX Project Public License, either version 1.3c of this license or (at
+%% your option) any later version (https://www.latex-project.org/lppl.txt).
+%%
+%% Usage:  \usetheme[<options>]{FLAME}
+%%   variant     = light | dark                                   (light)
+%%   school      = default | business | liberal | communication
+%%                 | computing | design                            (default)
+%%   progressbar = none | frametitle | foot                       (frametitle)
+%%   numbering   = none | counter | fraction                      (fraction)
+%%   sectionpage = none | numeral                                 (numeral)
+%%   titlemotif  = true | false                                   (true)
+%%   framelogo   = true | false                                   (false)
+%%   fonts       = flame | none                                   (flame)
+%% All options except `fonts' can also be changed later with \flameset{...}.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{beamerthemeFLAME}[2026/11/27 v1.0 FLAME University (unofficial) Beamer theme]
+
+\RequirePackage{etoolbox}
+\RequirePackage{pgfkeys}
+\RequirePackage{xcolor}
+
+% ---------------------------------------------------------------- defaults
+\def\flame@variant{light}
+\def\flame@school{default}
+\def\flame@progressbar{frametitle}
+\def\flame@numbering{fraction}
+\def\flame@sectionpage{numeral}
+\def\flame@titlemotif{true}
+\def\flame@framelogo{false}
+\def\flame@fonts{flame}
+\newlength\flame@margin
+\setlength\flame@margin{9mm}
+
+% ---------------------------------------------------------------- keys
+\newif\ifflame@loaded
+\newcommand\flame@choice[3]{% #1 key, #2 allowed (comma list), #3 value
+  \def\flame@ok{0}%
+  \def\flame@try{#3}%
+  \@for\flame@opt:=#2\do{\ifx\flame@opt\flame@try\def\flame@ok{1}\fi}%
+  \ifnum\flame@ok=1
+    \expandafter\def\csname flame@#1\endcsname{#3}% local: \flameset obeys groups
+  \else
+    \PackageError{beamerthemeFLAME}{Invalid value `#3' for option `#1'}%
+      {Allowed values: #2.}%
+  \fi}
+\pgfkeys{
+  /flame/.is family, /flame,
+  variant/.code      = {\flame@choice{variant}{light,dark}{#1}},
+  school/.code       = {\flame@choice{school}{default,business,liberal,communication,computing,design}{#1}},
+  progressbar/.code  = {\flame@choice{progressbar}{none,frametitle,foot}{#1}},
+  numbering/.code    = {\flame@choice{numbering}{none,counter,fraction}{#1}},
+  sectionpage/.code  = {\flame@choice{sectionpage}{none,numeral}{#1}%
+                        \ifflame@loaded\flame@applysectionpage\fi},
+  titlemotif/.code   = {\flame@choice{titlemotif}{true,false}{#1}},
+  titlemotif/.default= true,
+  framelogo/.code    = {\flame@choice{framelogo}{true,false}{#1}},
+  framelogo/.default = true,
+  fonts/.code        = {\ifflame@loaded
+                          \PackageWarning{beamerthemeFLAME}{`fonts' can only be set in \string\usetheme}%
+                        \else\flame@choice{fonts}{flame,none}{#1}\fi},
+  .unknown/.code     = {\PackageWarning{beamerthemeFLAME}{Unknown option `\pgfkeyscurrentname' ignored}},
+}
+% \flameset{key=value,...}: change options at any point in the document.
+% The change is local, so {\flameset{progressbar=none} \begin{frame}..\end{frame}}
+% affects only the frames inside the braces.
+\newcommand\flameset[1]{%
+  \pgfkeys{/flame,#1}%
+  \ifflame@loaded\flame@applypalette\fi}
+
+% ---------------------------------------------------------------- options
+% Beamer silently ignores undeclared theme options, so every key is declared.
+\newcommand\flame@declareoption[2][]{% #1 default value, #2 key
+  \ifx\relax#1\relax
+    \DeclareOptionBeamer{#2}{\pgfkeys{/flame,#2={##1}}}%
+  \else
+    \DeclareOptionBeamer{#2}[#1]{\pgfkeys{/flame,#2={##1}}}%
+  \fi}
+\flame@declareoption{variant}
+\flame@declareoption{school}
+\flame@declareoption{progressbar}
+\flame@declareoption{numbering}
+\flame@declareoption{sectionpage}
+\flame@declareoption[true]{titlemotif}
+\flame@declareoption[true]{framelogo}
+\flame@declareoption{fonts}
+\ProcessOptionsBeamer
+
+% ---------------------------------------------------------------- parts
+\mode<presentation>
+\RequirePackage{appendixnumberbeamer}% frame totals ignore backup slides
+\usefonttheme{FLAME}
+\usecolortheme{FLAME}
+\useinnertheme{FLAME}
+\useoutertheme{FLAME}
+\RequirePackage{flamecomponents}
+\flame@loadedtrue
+\mode<all>
+% One line in the log with the resolved options (used by test/build-all.sh).
+\AtBeginDocument{\typeout{FLAME theme options: variant=\flame@variant; school=\flame@school;
+  progressbar=\flame@progressbar; numbering=\flame@numbering; sectionpage=\flame@sectionpage;
+  titlemotif=\flame@titlemotif; framelogo=\flame@framelogo; fonts=\flame@fonts.}}
+
+\endinput

@@ -1,0 +1,131 @@
+%% beamerfontthemeFLAME.sty
+%% Font theme of the unofficial FLAME University Beamer theme.
+%%
+%% Copyright (C) 2026 Sheikh Mohsin
+%% LPPL 1.3c or later (https://www.latex-project.org/lppl.txt).
+%%
+%% Type system
+%%   display : Caladea  (free, metric-compatible with Cambria, FLAME's house font)
+%%             -> frame titles, title slide, section numerals, standout, TL;DR
+%%   text    : Source Sans Pro (semibold for \textbf), fallback Fira Sans
+%%   math    : pdfLaTeX  -> newtxsf (sans-serif math matching the text)
+%%             Lua/XeTeX -> unicode-math + Fira Math, if installed
+%%   LuaLaTeX without luaotfload falls back to the Type 1 set-up.
+%% Every choice falls back gracefully: a missing font never stops a build.
+%% Option fonts=none (\usetheme[fonts=none]{FLAME}) skips all of this.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{beamerfontthemeFLAME}[2026/11/27 v1.0 FLAME (unofficial) font theme]
+
+\RequirePackage{iftex}
+\RequirePackage{etoolbox}
+
+\providecommand\flame@fonts{flame}
+\newcommand\flamedisplayfont{\rmfamily}% overridden below when Caladea is missing
+
+\mode<presentation>
+
+% OpenType (fontspec) is used under XeLaTeX, and under LuaLaTeX when the
+% luaotfload loader is present (TeX distributions can omit it). Otherwise the
+% Type 1 versions of the same fonts are used, exactly as under pdfLaTeX.
+\newif\ifflame@opentype
+\ifPDFTeX
+  \flame@opentypefalse
+\else\ifXeTeX
+  \flame@opentypetrue
+\else
+  \ifnum\directlua{tex.write((luaotfload and 1) or 0)}=1
+    \flame@opentypetrue
+  \else
+    \flame@opentypefalse
+    \PackageWarningNoLine{beamerfontthemeFLAME}{luaotfload is not available;
+      using the Type 1 fonts instead of fontspec}%
+  \fi
+\fi\fi
+
+\ifdefstring{\flame@fonts}{none}{}{%
+\ifflame@opentype
+  % ------------------------------------------------------ LuaLaTeX / XeLaTeX
+  \RequirePackage{fontspec}
+  \IfFontExistsTF{Source Sans Pro}{%
+    \setsansfont{Source Sans Pro}[BoldFont={Source Sans Pro Semibold}]%
+  }{%
+    \IfFontExistsTF{Source Sans 3}{\setsansfont{Source Sans 3}}{%
+      \IfFontExistsTF{Fira Sans}{\setsansfont{Fira Sans Book}[BoldFont={Fira Sans SemiBold}]}{}}%
+  }
+  \IfFontExistsTF{Caladea}{%
+    \setmainfont{Caladea}%
+  }{%
+    \renewcommand\flamedisplayfont{\sffamily}%
+  }
+  \IfFontExistsTF{Fira Math}{%
+    \IfFileExists{unicode-math.sty}{%
+      \usefonttheme{professionalfonts}%
+      % unicode-math must come after amsmath/amssymb from the user preamble
+      \AtEndPreamble{%
+        \RequirePackage{unicode-math}%
+        \setmathfont{Fira Math}}%
+    }{}%
+  }{}
+\else
+  % ------------------------------------------- pdfLaTeX (and Type 1 fallback)
+  \RequirePackage[T1]{fontenc}
+  \IfFileExists{sourcesanspro.sty}{%
+    \RequirePackage[default,semibold,type1]{sourcesanspro}%
+  }{%
+    \IfFileExists{FiraSans.sty}{\RequirePackage[sfdefault,book,type1]{FiraSans}}{}%
+  }
+  \IfFileExists{T1Caladea-TLF.fd}{%
+    % what caladea.sty does under pdfLaTeX (it insists on fontspec otherwise)
+    \renewcommand\rmdefault{Caladea-TLF}%
+  }{%
+    \renewcommand\flamedisplayfont{\sffamily}%
+  }
+  \IfFileExists{newtxsf.sty}{%
+    \usefonttheme{professionalfonts}%
+    \RequirePackage{amsmath}%
+    \RequirePackage[amssymbols]{newtxsf}%
+    % newtxsf declares its text-font alphabets in OT1, which Source Sans and
+    % Fira do not ship. Redeclare them in T1 against the sans family.
+    \DeclareSymbolFont{operators}{T1}{\sfdefault}{m}{n}%
+    \SetSymbolFont{operators}{bold}{T1}{\sfdefault}{\bfdefault}{n}%
+    \DeclareSymbolFontAlphabet{\mathrm}{operators}%
+    \DeclareMathAlphabet{\mathsf}{T1}{\sfdefault}{m}{n}%
+    \DeclareMathAlphabet{\mathit}{T1}{\sfdefault}{m}{it}%
+    \DeclareMathAlphabet{\mathbf}{T1}{\sfdefault}{\bfdefault}{n}%
+  }{}% otherwise keep Beamer's default sans-serif math
+\fi
+}
+
+% ------------------------------------------------------------- sizes & shapes
+\setbeamerfont{normal text}{size=\normalsize}
+\setbeamerfont{frametitle}{family=\flamedisplayfont,size=\Large,series=\mdseries}
+\setbeamerfont{framesubtitle}{family=\sffamily,size=\small,series=\mdseries}
+\setbeamerfont{title}{family=\flamedisplayfont,size=\huge,series=\mdseries}
+\setbeamerfont{subtitle}{family=\sffamily,size=\large,series=\mdseries}
+\setbeamerfont{author}{size=\normalsize,series=\bfseries}
+\setbeamerfont{institute}{size=\small}
+\setbeamerfont{date}{size=\small}
+\setbeamerfont{title meta label}{size=\scriptsize}
+\setbeamerfont{section title}{family=\flamedisplayfont,size=\LARGE,series=\mdseries}
+\setbeamerfont{section numeral}{family=\flamedisplayfont,size=\fontsize{104}{96}\selectfont,series=\mdseries}
+\setbeamerfont{subsection title}{size=\large}
+\setbeamerfont{standout}{family=\flamedisplayfont,size=\huge,series=\mdseries}
+\setbeamerfont{block title}{size=\normalsize,series=\bfseries}
+\setbeamerfont{block body}{size=\normalsize}
+\setbeamerfont{footline}{size=\tiny}
+\setbeamerfont{page number in head/foot}{size=\tiny}
+\setbeamerfont{section in toc}{size=\large}
+\setbeamerfont{subsection in toc}{size=\small}
+\setbeamerfont{caption}{size=\small}
+\setbeamerfont{caption name}{series=\bfseries}
+\setbeamerfont{footnote}{size=\scriptsize}
+\setbeamerfont{bibliography item}{size=\footnotesize}
+\setbeamerfont{bibliography entry author}{size=\footnotesize}
+\setbeamerfont{bibliography entry title}{size=\footnotesize}
+\setbeamerfont{bibliography entry location}{size=\footnotesize}
+\setbeamerfont{bibliography entry note}{size=\footnotesize}
+\setbeamerfont{itemize/enumerate subbody}{size=\small}
+\setbeamerfont{itemize/enumerate subsubbody}{size=\small}
+
+\mode<all>
+\endinput

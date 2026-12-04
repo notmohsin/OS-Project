@@ -1,0 +1,118 @@
+%% beamerouterthemeFLAME.sty
+%% Outer theme of the unofficial FLAME University Beamer theme:
+%% frame title, ember progress bar, footline, frame numbering, frame logo.
+%%
+%% Copyright (C) 2026 Sheikh Mohsin
+%% LPPL 1.3c or later (https://www.latex-project.org/lppl.txt).
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{beamerouterthemeFLAME}[2026/11/27 v1.0 FLAME (unofficial) outer theme]
+
+\RequirePackage{etoolbox}
+\RequirePackage{tikz}
+
+\providecommand\flame@progressbar{frametitle}
+\providecommand\flame@numbering{fraction}
+\providecommand\flame@framelogo{false}
+\ifdefined\flame@margin\else\newlength\flame@margin\setlength\flame@margin{9mm}\fi
+
+\mode<presentation>
+
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{headline}{}
+\setbeamersize{text margin left=\flame@margin,text margin right=\flame@margin}
+
+% ===========================================================================
+% Progress: fraction of the talk done, clamped to [0,1]. Safe on the first
+% run (unknown total), after \appendix (appendixnumberbeamer restarts the
+% count) and on frames numbered beyond the total.
+% ===========================================================================
+\newcommand\flame@computeprogress{%
+  \edef\flame@cur{\insertframenumber}%
+  \edef\flame@tot{\inserttotalframenumber}%
+  \ifnum\flame@tot<1
+    \def\flame@frac{0}%
+  \else
+    \pgfmathsetmacro\flame@frac{max(0,min(1,\flame@cur/\flame@tot))}%
+  \fi}
+
+% The ember bar: a hairline track; the burnt part runs from deep orange to
+% gold, with a small glowing spark at the burning front.
+% \flame@emberbar{<width>}{<burnt line width>}
+\newcommand\flame@emberbar[2]{%
+  \flame@computeprogress
+  \begin{tikzpicture}
+    \useasboundingbox (0,-1.6pt) rectangle (#1,1.6pt);
+    \fill[flameRule] (0,-0.25pt) rectangle (#1,0.25pt);
+    \ifdim\flame@frac pt>0.001pt
+      \shade[left color=flameEmberA,right color=flameEmberB]
+        (0,-0.5*#2) rectangle ({\flame@frac*#1},0.5*#2);
+      \fill[flameEmberB,opacity=0.28] ({\flame@frac*#1},0) circle (2.1pt);
+      \fill[flameEmberB] ({\flame@frac*#1},0) circle (1.05pt);
+    \fi
+  \end{tikzpicture}}
+
+\setbeamertemplate{progress bar in head/foot}{%
+  \nointerlineskip
+  \hbox{\flame@emberbar{\paperwidth}{1.4pt}}}
+\setbeamertemplate{progress bar in frametitle}{%
+  \setlength\flame@barwidth{\paperwidth}\addtolength\flame@barwidth{-2\flame@margin}%
+  \hbox{\hskip\flame@margin\flame@emberbar{\flame@barwidth}{1.4pt}}}
+\setbeamertemplate{frametitle rule}{%
+  \hbox{\hskip\flame@margin\begin{tikzpicture}
+    \useasboundingbox (0,-1.6pt) rectangle (\paperwidth-2*\flame@margin,1.6pt);
+    \fill[flameRule] (0,-0.25pt) rectangle (\paperwidth-2*\flame@margin,0.25pt);
+  \end{tikzpicture}}}
+
+% ===========================================================================
+% Frame title
+% ===========================================================================
+\newlength\flame@logoreserve
+\newlength\flame@barwidth
+\setbeamertemplate{frametitle}{%
+  \ifdefstring{\flame@framelogo}{true}{\setlength\flame@logoreserve{24mm}}{\setlength\flame@logoreserve{0mm}}%
+  \nointerlineskip
+  \vskip 4.2mm
+  \begin{beamercolorbox}[wd=\paperwidth,leftskip=\flame@margin,
+      rightskip=\dimexpr\flame@margin+\flame@logoreserve\relax plus 1fil]{frametitle}%
+    \usebeamerfont{frametitle}\linespread{1.0}\selectfont
+    \ifdefstring{\flame@framelogo}{true}{% zero-size overlay, adds no height
+      \begin{tikzpicture}[remember picture,overlay]
+        \node[anchor=north east,inner sep=0pt]
+          at ([xshift=-\flame@margin,yshift=-3.6mm]current page.north east) {\flame@insertlogo{7mm}};
+      \end{tikzpicture}}{}%
+    \strut\insertframetitle\strut\par
+    \ifx\insertframesubtitle\@empty\else
+      \vskip -0.4ex
+      {\usebeamerfont{framesubtitle}\usebeamercolor[fg]{framesubtitle}\strut\insertframesubtitle\strut\par}%
+    \fi
+  \end{beamercolorbox}%
+  \vskip 0.8mm
+  \ifdefstring{\flame@progressbar}{frametitle}%
+    {\usebeamertemplate{progress bar in frametitle}}%
+    {\usebeamertemplate{frametitle rule}}%
+  \vskip 0.6mm}
+\setbeamertemplate{frametitle continuation}{%
+  \ifnum\insertcontinuationcount>1 \textcolor{flameMuted}{\,(\insertcontinuationcount)}\fi}
+
+% ===========================================================================
+% Footline: short title · short author ............ n / N
+% ===========================================================================
+\newcommand\flame@framenumber{%
+  \ifdefstring{\flame@numbering}{none}{}{%
+    \ifdefstring{\flame@numbering}{counter}{%
+      {\usebeamercolor[fg]{page number in head/foot}\insertframenumber}}{%
+      {\usebeamercolor[fg]{flame page number current}\insertframenumber}%
+      {\usebeamercolor[fg]{page number in head/foot}\,/\,\inserttotalframenumber}}}}
+\setbeamercolor{flame page number current}{fg=flameInk}
+\setbeamertemplate{footline}{%
+  \begin{beamercolorbox}[wd=\paperwidth,ht=2.6ex,dp=2.4ex,
+      leftskip=\flame@margin,rightskip=\flame@margin]{footline}%
+    \usebeamerfont{footline}\usebeamercolor[fg]{footline}%
+    \insertshorttitle
+    \ifx\beamer@shortauthor\@empty\else\ \textperiodcentered\ \insertshortauthor\fi
+    \hfill\flame@framenumber
+  \end{beamercolorbox}%
+  \ifdefstring{\flame@progressbar}{foot}{\usebeamertemplate{progress bar in head/foot}}{}}
+
+\mode<all>
+\endinput

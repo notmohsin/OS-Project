@@ -1,0 +1,412 @@
+% =====================================================================
+%  slides.tex -- Group 3 talk: 6 min (4 speakers x 1.5 min), then a
+%  4-minute live demo. Build: pdflatex slides.tex (twice).
+% =====================================================================
+\documentclass[aspectratio=169]{beamer}
+
+\usetheme[variant=light,school=computing]{FLAME}
+
+\usepackage{pgfplots}
+\usepackage{adjustbox}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,shapes.symbols,fit,calc,backgrounds,decorations.pathreplacing}
+
+\title{Multi-User Client--Server Messaging}
+\subtitle{Operating Systems group project --- Group 3}
+\author{Mohsin \and Nakul \and Sahil \and Soummil}
+\course{Operating Systems}
+\institute{FLAME University, Pune}
+\date{}
+\flamelogo{logos/flame-logo.pdf}
+
+% speaker tag in the frame subtitle
+\newcommand{\speaker}[1]{\hfill{\small\color{flameAccentText}\textbf{#1}}}
+
+% shared diagram styles
+\tikzset{
+  nd/.style={draw=flamePrimary, rounded corners=3pt, fill=flamePaper, align=center,
+             inner sep=4pt, line width=0.7pt},
+  ndA/.style={nd, fill=flameAccentSurface, draw=flameAccent},
+  ndP/.style={nd, fill=flamePositiveSurface, draw=flamePositive},
+  ndS/.style={nd, fill=flamePrimary, text=white},
+  lockn/.style={draw=flameAccentStrong, rounded corners=2pt, fill=flameAccentSurface,
+                font=\ttfamily\scriptsize, inner sep=3pt},
+  a/.style={-{Stealth[length=2.2mm]}, line width=0.8pt, draw=flamePrimary},
+  aa/.style={a, draw=flameAccent},
+  da/.style={{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}, line width=0.8pt, draw=flamePrimary},
+  lb/.style={font=\scriptsize, align=center, text=flameInk},
+  laptop/.pic={
+    \fill[flamePrimary!85] (-0.42,0) rectangle (0.42,0.5);
+    \fill[white!92!flamePrimary] (-0.36,0.06) rectangle (0.36,0.44);
+    \fill[flamePrimary] (-0.55,-0.08) -- (0.55,-0.08) -- (0.45,0) -- (-0.45,0) -- cycle;
+  },
+}
+
+\begin{document}
+
+\maketitle
+
+% =====================================================================
+\section{Overview \& server --- Mohsin}
+% =====================================================================
+
+% ---------------------------------------------------------------------
+\begin{frame}{What we built: every message goes through one server}{\speaker{Mohsin}}
+  \begin{columns}[c,onlytextwidth]
+    \column{0.6\textwidth}
+    \centering
+    \begin{adjustbox}{max width=\linewidth,max totalheight=0.62\textheight,center}
+  \begin{tikzpicture}[font=\footnotesize]
+    % server
+    \node[ndS, minimum width=30mm, minimum height=13mm, font=\small] (srv)
+      {\textbf{Server process}\\[-1pt]\scriptsize one thread per client};
+    \node[draw=flamePrimary, cylinder, shape border rotate=90, aspect=0.22,
+          fill=flameSurface, minimum height=12mm, minimum width=16mm, align=center,
+          font=\scriptsize, below=7mm of srv] (db) {messages.txt\\users.txt};
+    \draw[a] (srv) -- (db);
+    % clients around
+    \foreach \n/\ang/\st in {alice/150/online, bob/115/online, carol/65/online, dave/30/online, eve/195/online, frank/-15/offline}{
+      \pgfmathsetmacro{\x}{4.4*cos(\ang)}
+      \pgfmathsetmacro{\y}{2.0*sin(\ang)+0.2}
+      \pic at (\x,\y) {laptop};
+      \node[font=\scriptsize\bfseries, below=1mm] at (\x,\y-0.08) {\n};
+      \ifx\st\empty\fi
+    }
+    \foreach \ang in {150,115,65,30,195}{
+      \pgfmathsetmacro{\x}{4.4*cos(\ang)}
+      \pgfmathsetmacro{\y}{2.0*sin(\ang)+0.45}
+      \draw[da, shorten >=2mm, shorten <=6mm] (srv) -- (\x,\y);
+    }
+    \pgfmathsetmacro{\fx}{4.4*cos(-15)} \pgfmathsetmacro{\fy}{2.0*sin(-15)+0.45}
+    \draw[a, dashed, draw=flameMuted, shorten >=2mm, shorten <=6mm] (srv) -- (\fx,\fy)
+      node[pos=0.55, above, lb, sloped]{offline: held as unread};
+  \end{tikzpicture}
+  \end{adjustbox}
+    \par\vspace{2mm}
+    {\scriptsize\color{flameMuted} clients never talk to each other directly \textperiodcentered{} only the server stores messages\par}
+    \column{0.37\textwidth}
+    \kpi[width=\linewidth,height=15mm]{5+}{clients at the same time}{}\\[2mm]
+    \kpi[width=\linewidth,height=15mm]{6}{commands}{}\\[2mm]
+    \kpi[color=flamePositive,width=\linewidth,height=15mm]{55}{tests, all passing}{}
+  \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{Architecture: one server, many clients}{\speaker{Mohsin}}
+  \centering
+  \begin{adjustbox}{max width=\linewidth,max totalheight=0.8\textheight,center}
+  \begin{tikzpicture}[font=\footnotesize, node distance=2.5mm]
+    % server threads
+    \node[ndS, minimum width=34mm] (main) {\textbf{main thread}\\[-1pt]\scriptsize accepts new clients};
+    \node[nd, minimum width=34mm, below=5mm of main] (t1) {thread for \textbf{alice}};
+    \node[nd, minimum width=34mm, below=of t1] (t2) {thread for \textbf{bob}};
+    \node[nd, minimum width=34mm, below=of t2, text=flameMuted] (t3) {\ldots one per client};
+    % shared data
+    \node[ndA, right=12mm of t1, minimum width=30mm] (on) {online users};
+    \node[ndA, below=4mm of on, minimum width=30mm] (ms) {messages};
+    \node[lb, text=flameAccentText, below=1mm of ms] {shared, each with a lock};
+    \begin{scope}[on background layer]
+      \node[draw=flamePrimary, very thick, rounded corners=5pt, inner sep=7pt, fill=flameSurface!40,
+            fit=(main)(t3)(on)(ms), label={[font=\small\bfseries, text=flamePrimary]above:Server process}] (srv) {};
+    \end{scope}
+    \draw[a, dashed] (t1.east) -- (on.west);
+    \draw[a, dashed] (t2.east) -- (ms.west);
+    \draw[a, dashed] (t1.east) -- (ms.west);
+    \draw[a, dashed] (t2.east) -- (on.west);
+    % disk
+    \node[draw=flamePrimary, cylinder, shape border rotate=90, aspect=0.22, fill=flameSurface,
+          minimum height=10mm, align=center, font=\scriptsize, right=8mm of srv] (disk) {messages.txt};
+    \draw[a] (ms.east) -- (disk.west|-ms.east);
+    % clients
+    \node[nd, left=20mm of t1, minimum width=27mm] (ca) {\textbf{Client process: alice}\\[1pt]
+      \tikz[baseline]\node[ndA,inner sep=2pt,font=\scriptsize]{keyboard thread};\
+      \tikz[baseline]\node[ndA,inner sep=2pt,font=\scriptsize]{receiver thread};};
+    \node[nd, left=20mm of t2, yshift=-9mm, minimum width=27mm] (cb) {\textbf{Client process: bob}\\[1pt]
+      \tikz[baseline]\node[ndA,inner sep=2pt,font=\scriptsize]{keyboard thread};\
+      \tikz[baseline]\node[ndA,inner sep=2pt,font=\scriptsize]{receiver thread};};
+    \draw[da] (ca.east) -- node[above, lb]{TCP socket} (t1.west);
+    \draw[da] (cb.east) -- node[below, lb]{TCP socket} (t2.west);
+    \draw[a, dashed] (ca.north) |- node[pos=0.75, above, lb]{connect} (main.west);
+  \end{tikzpicture}
+  \end{adjustbox}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{The server: a thread for every client, and a clean shutdown}{\speaker{Mohsin}}
+  \centering
+  \begin{adjustbox}{max width=\linewidth,max totalheight=0.78\textheight,center}
+  \begin{tikzpicture}[font=\footnotesize, node distance=6mm]
+    \node[font=\small\bfseries, text=flamePrimary] (h1) {Normal running};
+    \node[nd, below=3mm of h1, minimum width=44mm] (setup) {open port 5555\\[-1pt]\scriptsize\texttt{socket()}, \texttt{bind()}, \texttt{listen()}};
+    \node[ndS, below=of setup, minimum width=44mm] (sel) {wait for a new client\\[-1pt]\scriptsize\texttt{select()}};
+    \node[nd, below=of sel, minimum width=44mm] (acc) {accept it and start\\a new thread for it\\[-1pt]\scriptsize\texttt{accept()}};
+    \draw[a] (setup) -- (sel); \draw[a] (sel) -- (acc);
+    \draw[a] (acc.west) -- ++(-6mm,0) |- node[pos=0.25, left, lb]{repeat} (sel.west);
+    \node[font=\small\bfseries, text=flameAccentText, right=40mm of h1] (h2) {Ctrl+C on the server};
+    \node[ndA, below=3mm of h2, minimum width=44mm] (b1) {tell every client\\``Server shutting down''};
+    \node[nd, below=of b1, minimum width=44mm] (b2) {close every connection};
+    \node[nd, below=of b2, minimum width=44mm] (b3) {wait for every thread to finish};
+    \node[ndP, below=of b3, minimum width=44mm] (b4) {exit; messages are already saved};
+    \draw[a] (b1) -- (b2); \draw[a] (b2) -- (b3); \draw[a] (b3) -- (b4);
+  \end{tikzpicture}
+  \end{adjustbox}
+\end{frame}
+
+% =====================================================================
+\section{Client \& protocol --- Nakul}
+% =====================================================================
+
+% ---------------------------------------------------------------------
+\begin{frame}{The client needs two threads, because it waits for two things}{\speaker{Nakul}}
+  \centering
+  \begin{adjustbox}{max width=\linewidth,max totalheight=0.44\textheight,center}
+  \begin{tikzpicture}[font=\footnotesize, x=1cm, y=1cm]
+    % lanes
+    \node[ndS, anchor=east, minimum width=26mm] at (0,1.6) {main thread};
+    \node[nd, anchor=east, minimum width=26mm, fill=flameAccentSurface, draw=flameAccent] at (0,0) {receiver thread};
+    \draw[flameRule, line width=0.6pt] (0.2,1.6) -- (11,1.6);
+    \draw[flameRule, line width=0.6pt] (0.2,0) -- (11,0);
+    % main thread activity
+    \fill[flamePrimary!25] (0.3,1.4) rectangle (4.3,1.8); \node[lb] at (2.3,1.6) {blocked in \texttt{getline()}};
+    \fill[flamePrimary] (4.3,1.4) rectangle (5.0,1.8);
+    \node[lb, above] at (4.65,1.85) {Enter: \texttt{send()}};
+    \fill[flamePrimary!25] (5.0,1.4) rectangle (11,1.8); \node[lb] at (8,1.6) {blocked in \texttt{getline()} again};
+    % receiver activity
+    \fill[flameAccent!25] (0.3,-0.2) rectangle (2.4,0.2); \node[lb] at (1.35,0) {in \texttt{recv()}};
+    \fill[flameAccent] (2.4,-0.2) rectangle (3.0,0.2);
+    \fill[flameAccent!25] (3.0,-0.2) rectangle (6.0,0.2); \node[lb] at (4.5,0) {in \texttt{recv()}};
+    \fill[flameAccent] (6.0,-0.2) rectangle (6.6,0.2);
+    \fill[flameAccent!25] (6.6,-0.2) rectangle (11,0.2); \node[lb] at (8.8,0) {in \texttt{recv()}};
+    % events
+    \draw[aa] (2.7,-1.1) node[below, lb]{\texttt{MSG bob hi}\\arrives} -- (2.7,-0.25);
+    \draw[aa] (6.3,-1.1) node[below, lb]{\texttt{OK delivered}\\arrives} -- (6.3,-0.25);
+    \node[ndA, font=\scriptsize] (scr) at (2.7,0.8) {prints ``Message from bob: hi''};
+    \draw[a, shorten <=1mm] (2.7,0.22) -- (scr);
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}, draw=flameMuted] (0.3,-2.0) -- (11,-2.0)
+      node[midway, below=4pt, lb, text=flameMuted]{with one thread, bob's message would wait until you pressed Enter};
+  \end{tikzpicture}
+  \end{adjustbox}
+  \par\vspace{2mm}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.48\textwidth}
+    \begin{takeaway}[Socket]
+      One thread sends, the other receives.
+    \end{takeaway}
+    \column{0.48\textwidth}
+    \begin{takeaway}[Screen]
+      Both threads print, so they take turns (a lock).
+    \end{takeaway}
+  \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{Protocol: one line of text is one message}{\speaker{Nakul}}
+  \centering
+  \begin{adjustbox}{max width=\linewidth,max totalheight=0.78\textheight,center}
+  \begin{tikzpicture}[font=\footnotesize]
+    % sequence diagram
+    \foreach \n/\x in {alice/0, server/3.6, bob/7.2}{
+      \node[ndS, minimum width=18mm] (h\n) at (\x,0) {\n};
+      \draw[flameMuted, dashed] (\x,-0.35) -- (\x,-4.1);
+    }
+    \draw[a] (0,-0.8) -- node[above, lb]{\texttt{LOGIN alice}} (3.6,-0.8);
+    \draw[a] (3.6,-1.3) -- node[above, lb]{\texttt{OK Welcome, alice!}} (0,-1.3);
+    \draw[a] (0,-2.0) -- node[above, lb]{\texttt{SEND bob hi}} (3.6,-2.0);
+    \draw[aa] (3.6,-2.5) -- node[above, lb]{\texttt{MSG alice hi}} (7.2,-2.5);
+    \draw[a] (3.6,-3.0) -- node[above, lb]{\texttt{OK Message delivered}} (0,-3.0);
+    \draw[a] (3.6,-3.7) -- node[above, lb]{\texttt{SHUTDOWN ...}} (7.2,-3.7);
+    \draw[a] (3.6,-3.7) -- (0,-3.7);
+    \node[lb, text=flameMuted] at (3.6,-4.4) {first word = type \textperiodcentered{} text always last};
+    % framing
+    \begin{scope}[xshift=9.3cm, yshift=-0.6cm]
+      \node[font=\scriptsize\bfseries, anchor=west] at (0,0.35) {TCP delivers a byte stream:};
+      \foreach \c [count=\i] in {S,E,N,D,\textvisiblespace,b,o,b,\textvisiblespace,h,i,\textbackslash n,G,E,T}{
+        \pgfmathsetmacro{\xx}{(mod(\i-1,8))*0.42}
+        \pgfmathsetmacro{\yy}{-floor((\i-1)/8)*0.5}
+        \node[draw=flamePrimary, minimum size=4mm, inner sep=0pt, font=\ttfamily\scriptsize,
+              fill=flamePaper] at (\xx+0.2,\yy-0.2) {\c};
+      }
+      \node[draw=flameAccent, minimum size=4mm, inner sep=0pt, font=\ttfamily\scriptsize,
+            fill=flameAccentSurface] at (1.46,-0.7) {\textbackslash n};
+      \draw[aa] (1.5,-1.6) node[below, lb, text width=36mm]{the \texttt{\textbackslash n} marks where a message ends; \texttt{recvLine()} reads up to it} -- (1.3,-0.95);
+      \draw[decorate, decoration={brace, amplitude=3pt}, draw=flameMuted] (0,0.05) -- (3.36,0.05);
+      \node[lb, text=flameMuted, text width=36mm, align=left, anchor=north west] at (0,-2.9)
+        {one \texttt{recv()} may return half a message, or two glued together};
+    \end{scope}
+  \end{tikzpicture}
+  \end{adjustbox}
+\end{frame}
+
+% =====================================================================
+\section{Messaging \& storage --- Sahil}
+% =====================================================================
+
+% ---------------------------------------------------------------------
+\begin{frame}{Routing: deliver now if online, or hold until the next login}{\speaker{Sahil}}
+  \centering
+  \begin{adjustbox}{max width=\linewidth,max totalheight=0.8\textheight,center}
+  \begin{tikzpicture}[font=\footnotesize, node distance=6mm]
+    \node[nd] (in) {\texttt{SEND bob hi} from alice};
+    \node[nd, below=of in] (v) {is \texttt{bob} in \texttt{users.txt}?};
+    \node[ndA, left=10mm of v] (err) {\texttt{ERR User does not exist}};
+    \node[ndS, below=of v, minimum width=46mm] (crit) {look up bob \textbf{and} save the message\\[-1pt]\scriptsize done together, under one lock};
+    \node[ndP, below left=9mm and -8mm of crit] (on) {\textbf{online}: send \texttt{MSG alice hi}\\[-1pt]\scriptsize saved as read};
+    \node[nd, below right=9mm and -8mm of crit] (off) {\textbf{offline}: saved as \alert{unread}\\[-1pt]\scriptsize ``delivered at next login''};
+    \node[ndP, below=6mm of off] (lg) {bob logs in $\rightarrow$ ``You have 1 unread''};
+    \draw[a] (in) -- (v);
+    \draw[a] (v) -- node[above, lb]{no} (err);
+    \draw[a] (v) -- node[right, lb]{yes} (crit);
+    \draw[a] (crit) -- (on); \draw[a] (crit) -- (off); \draw[a] (off) -- (lg);
+    % race explanation
+    \node[nd, right=26mm of crit, text width=40mm, align=left, font=\scriptsize] (race)
+      {\textbf{bob logs in at that exact moment?}\\[2pt]
+       Login uses the \emph{same} lock, so one of the two
+       happens first.\\[2pt]
+       \flamehl{The message is never lost.}};
+    \draw[aa, dashed] (crit.east) -- (race.west);
+  \end{tikzpicture}
+  \end{adjustbox}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{Persistence: append new messages, rename atomically}{\speaker{Sahil}}
+  \centering
+  \begin{adjustbox}{max width=\linewidth,max totalheight=0.78\textheight,center}
+  \begin{tikzpicture}[font=\footnotesize]
+    % memory vector
+    \node[font=\scriptsize\bfseries, anchor=west] at (-0.2,1.15) {in memory (and in the file):};
+    \foreach \t [count=\i] in {alice$\to$bob, bob$\to$alice, alice$\to$bob, bob$\to$frank}{
+      \node[nd, minimum width=21mm, font=\scriptsize] (m\i) at ({(\i-1)*2.35+0.9},0.55) {\t};
+    }
+    \node[ndA, minimum width=21mm, font=\scriptsize] (m5) at (10.3,0.55) {new message};
+    % append path
+    \node[draw=flamePrimary, cylinder, shape border rotate=90, aspect=0.2, fill=flameSurface,
+          minimum height=12mm, minimum width=22mm, align=center, font=\scriptsize] (f1) at (10.3,-1.4) {messages.txt};
+    \draw[aa] (m5) -- node[right, lb]{\textbf{append}\\one short write} (f1);
+    % rewrite path
+    \node[nd, font=\scriptsize] (del) at (0.9,-1.4) {\texttt{deletemessages bob}\\or ``mark read''};
+    \node[nd, font=\scriptsize] (tmp) at (4.4,-1.4) {write everything to\\\texttt{messages.txt.tmp}};
+    \node[ndS, font=\scriptsize] (ren) at (7.4,-1.4) {\texttt{rename()}\\[-1pt]atomic};
+    \draw[a] (del) -- (tmp); \draw[a] (tmp) -- (ren); \draw[a] (ren) -- (f1);
+    % crash timeline
+    \draw[flameRule, line width=1pt] (0.2,-3.1) -- (10.8,-3.1);
+    \node[lb, anchor=west] at (0.2,-2.75) {a crash at any moment leaves:};
+    \foreach \x/\l/\c in {2.4/{old file, intact}/flamePositive, 5.9/{old file, intact}/flamePositive, 9.2/{new file, complete}/flamePositive}{
+      \fill[\c] (\x,-3.1) circle (2pt);
+      \node[lb, below=2pt, text=\c] at (\x,-3.1) {\l};
+    }
+    \node[lb, text=flameMuted] at (5.9,-3.75) {(while writing \texttt{.tmp})};
+    \node[lb, text=flameMuted] at (9.2,-3.75) {(after \texttt{rename})};
+    \node[lb, text=flameMuted] at (2.4,-3.75) {(before)};
+  \end{tikzpicture}
+  \end{adjustbox}
+\end{frame}
+
+% =====================================================================
+\section{Concurrency \& testing --- Soummil}
+% =====================================================================
+
+% ---------------------------------------------------------------------
+\begin{frame}{Why we lock: two ``alice'' logins at the same moment}{\speaker{Soummil}}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.49\textwidth}
+    \centering{\small\bfseries\color{flameAccentText} Without a lock: both get in}\par\vspace{1mm}
+    \begin{tikzpicture}[font=\scriptsize, x=1cm, y=-0.62cm]
+      \node[ndS, minimum width=26mm] at (1.4,0) {thread A};
+      \node[nd, fill=flameAccentSurface, draw=flameAccent, minimum width=26mm] at (4.4,0) {thread B};
+      \foreach \r/\a/\b in {1/{alice online? \textbf{no}}/{},2/{}/{alice online? \textbf{no}},3/{add alice}/{},4/{}/{add alice}}{
+        \node[lb] at (1.4,\r) {\a}; \node[lb] at (4.4,\r) {\b};
+        \node[lb, text=flameMuted] at (-0.1,\r) {t\r};
+      }
+      \node[ndA, text width=52mm, font=\scriptsize] at (2.9,5.3) {two sessions for one user: the duplicate-login rule is broken};
+      \draw[flameRule] (2.9,0.5) -- (2.9,4.5);
+    \end{tikzpicture}
+    \column{0.49\textwidth}
+    \centering{\small\bfseries\color{flamePositive} With a lock: exactly one}\par\vspace{1mm}
+    \begin{tikzpicture}[font=\scriptsize, x=1cm, y=-0.62cm]
+      \node[ndS, minimum width=26mm] at (1.4,0) {thread A};
+      \node[nd, fill=flameAccentSurface, draw=flameAccent, minimum width=26mm] at (4.4,0) {thread B};
+      \fill[flamePositiveSurface] (0.1,0.6) rectangle (2.7,3.4);
+      \node[lb, text=flamePositive] at (1.4,0.85) {\textbf{lock}};
+      \node[lb] at (1.4,1.6) {alice online? \textbf{no}};
+      \node[lb] at (1.4,2.4) {add alice};
+      \node[lb, text=flamePositive] at (1.4,3.15) {\textbf{unlock}};
+      \node[lb, text=flameMuted] at (4.4,1.6) {waits for the lock\ldots};
+      \fill[flamePositiveSurface] (3.1,3.6) rectangle (5.7,4.6);
+      \node[lb] at (4.4,4.1) {online? \textbf{yes} $\rightarrow$ rejected};
+      \node[ndP, text width=52mm, font=\scriptsize] at (2.9,5.3) {check and insert are one critical section};
+      \draw[flameRule] (2.9,0.5) -- (2.9,4.6);
+    \end{tikzpicture}
+  \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{One fixed lock order, so threads never get stuck}{\speaker{Soummil}}
+  \centering
+  \begin{adjustbox}{max width=\linewidth,max totalheight=0.6\textheight,center}
+  \begin{tikzpicture}[font=\footnotesize]
+    \foreach \n/\l/\d [count=\i] in {
+      {1}/{a client's send lock}/{one per client, so a slow client only delays itself},
+      {2}/{online-users lock}/{who is online},
+      {3}/{storage lock}/{messages in memory and on disk},
+      {4}/{log lock}/{the server's console}}{
+      \node[ndS, minimum width=8mm, minimum height=8mm, font=\small\bfseries] (n\i) at (0,-\i*1.05) {\n};
+      \node[lockn, font=\small, minimum width=38mm, right=3mm of n\i] (l\i) {\l};
+      \node[lb, anchor=west, right=3mm of l\i, text width=55mm, align=left, font=\small] {\d};
+    }
+    \draw[aa, line width=1.4pt] (-0.9,-1.05) -- node[left, lb, text=flameAccentText, align=right]{always\\taken in\\this order} (-0.9,-4.2);
+  \end{tikzpicture}
+  \end{adjustbox}
+  \par\vspace{3mm}
+  \begin{takeaway}
+    Every thread takes locks in the same order, so two threads can never wait for each other forever (no deadlock).
+  \end{takeaway}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\begin{frame}{Testing: 55 unit tests on the real server code}{\speaker{Soummil}}
+  \begin{columns}[c,onlytextwidth]
+    \column{0.56\textwidth}
+    \begin{tikzpicture}
+      \begin{axis}[
+          xbar, bar shift=0pt, width=\linewidth, height=5.6cm, bar width=8pt,
+          xmin=0, xmax=31, xlabel={tests}, xlabel style={font=\scriptsize},
+          symbolic y coords={Racing logins,Stuck client,Concurrency,String helpers,File format,Storage,Commands},
+          ytick={Racing logins,Stuck client,Concurrency,String helpers,File format,Storage,Commands}, yticklabel style={font=\scriptsize}, xticklabel style={font=\scriptsize},
+          nodes near coords, nodes near coords style={font=\scriptsize},
+          enlarge y limits=0.1, axis x line*=bottom, axis y line*=left]
+        \addplot[fill=flamePrimary, draw=flamePrimary] coordinates {
+          (26,Commands) (12,Storage) (4,File format) (5,String helpers)};
+        \addplot[fill=flameAccent, draw=flameAccent] coordinates {
+          (3,Concurrency) (3,Stuck client) (2,Racing logins)};
+      \end{axis}
+    \end{tikzpicture}
+    \par{\scriptsize\color{flameMuted}\textcolor{flamePrimary}{$\blacksquare$} functional \quad \textcolor{flameAccent}{$\blacksquare$} many threads at once}
+    \column{0.40\textwidth}
+    \kpi[width=0.47\linewidth,height=17mm]{500}{saves at once}{none lost}\hfill
+    \kpi[width=0.47\linewidth,height=17mm]{1 of 5}{same-name logins}{succeeds}\\[3mm]
+    \kpi[color=flamePositive,width=\linewidth,height=17mm]{55 / 55}{tests pass}{run with \texttt{make test}}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\begin{frame}[standout]
+  Live demo
+  \par\vspace{5mm}
+  {\normalsize
+  \begin{tikzpicture}[font=\small]
+    \pic[scale=1.4] at (0,0) {laptop};
+    \node[below=3mm, text=white] at (0,0) {\textbf{Mohsin}: server};
+    \foreach \n/\x in {Nakul/3.4, Sahil/5.6, Soummil/7.8}{
+      \pic[scale=1.1] at (\x,0) {laptop};
+      \node[below=3mm, text=white] at (\x,0) {\n};
+      \draw[white, line width=0.8pt, -{Stealth}] (\x-0.75,0.3) -- (0.9,0.3);
+    }
+    \node[text=white, font=\scriptsize] at (5.6,1.2) {clients};
+  \end{tikzpicture}}
+  \par\vspace{4mm}
+  {\scriptsize connect $\cdot$ send $\cdot$ offline delivery $\cdot$ history $\cdot$
+  duplicate login $\cdot$ shutdown broadcast $\cdot$ persistence $\cdot$ \texttt{make test}}
+\end{frame}
+
+\end{document}

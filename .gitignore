@@ -12,3 +12,15 @@ messages.txt.tmp
 test_users.txt
 test_messages.txt
 
+
+# LaTeX build files (prep/)
+*.aux
+*.log
+*.nav
+*.out
+*.snm
+*.toc
+*.vrb
+*.fls
+*.fdb_latexmk
+missfont.log

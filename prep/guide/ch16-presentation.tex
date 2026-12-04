@@ -1,0 +1,455 @@
+% =====================================================================
+\chapter{Presentation and Demo Playbook}
+\label{ch:presentation}
+% =====================================================================
+
+This chapter turns the guide into a plan for the day. The guidelines say:
+``While presenting, first explain the design briefly, who has done what
+parts of the code and then a live demo. 1 student can run the server,
+others become clients.'' The evaluation adds: ``Ability to demonstrate,
+explain, and modify code on the spot. Each member should clearly understand
+the design and logic.''
+
+% ---------------------------------------------------------------------
+\section{Where the marks are, and how to prepare for each}
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{2.6cm}c>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Criterion} & \textbf{Weight} & \textbf{How to earn it, and where to prepare} \\ \midrule
+Functionality & 40\% & Every command works, with 5+ concurrent clients, live and offline delivery, persistence across a restart. Run the demo checklist (Section~\ref{sec:demo-checklist}) end to end at least twice beforehand, on the real laptops and network. \\
+Design \& documentation & 25\% & \file{design.pdf} is submitted; in the talk, show the architecture and \emph{name} the OS concepts. Prepare with Chapter~\ref{ch:concepts} (concept $\rightarrow$ code table) and Section~\ref{sec:overview-script}. \\
+Code \& tests & 20\% & Comments are in the code; show \code{make test} (\code{55 passed, 0 failed}) and be able to say what the concurrency tests prove. Prepare with Chapter~\ref{ch:testing}. \\
+Demo & 15\% & Explain any line, answer follow-ups, modify code on the spot. Prepare with your own member section below, Chapter~\ref{ch:modifications} and Chapter~\ref{ch:questions}. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ---------------------------------------------------------------------
+\section{The running order (about 15 minutes)}
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{lp{2.2cm}X}
+\toprule
+\textbf{Time} & \textbf{Who} & \textbf{What} \\ \midrule
+0:00--3:30 & Mohsin & Design overview (script below), with the architecture figure from \file{design.pdf} on screen \\
+3:30--7:30 & each, $\sim$1 min & ``Who did what'': each member names their files and the one decision they are proudest of (member sections below) \\
+7:30--14:00 & all & Live demo, following the checklist. Mohsin drives the server; Nakul, Sahil, Soummil (and a spare laptop or terminal) are clients \\
+14:00--15:00 & Soummil & \code{make test}, and one sentence on what the concurrency tests prove \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{tipbox}[who answers]
+  When a question is asked, the owner of that area answers first; anyone
+  may add to it. Do not all answer at once, and never contradict each
+  other in front of the examiner. If unsure, say ``let me show you in the
+  code'' and open the file at the line (Chapter~\ref{ch:questions} has a
+  ``show me where'' table).
+\end{tipbox}
+
+% ---------------------------------------------------------------------
+\section{Design overview script (3--4 minutes)}
+\label{sec:overview-script}
+
+Say it in your own words; these are the points that must be in it.
+
+\begin{enumerate}
+  \item \textbf{What it is.} ``A multi-user chat system: one server process
+    and any number of client processes, on the same machine or across a
+    network, talking over TCP sockets. All messages go through the server
+    and are stored only on the server.''
+  \item \textbf{Processes and threads.} ``The server has one main thread
+    and one thread per connected client. The main thread uses
+    \fn{select} with a one-second timeout to wait for new connections
+    \emph{and} the operator's keyboard, and to notice Ctrl+C. Each client
+    thread blocks in \fn{recv} on its own socket. The client has two
+    threads: one for the keyboard, one that receives from the server, so
+    messages appear in real time.''
+  \item \textbf{Protocol.} ``A text protocol, one line per message. The
+    first word is the type: \code{LOGIN}, \code{SEND}, \code{GET},
+    \code{DELETE}, \code{LIST}, \code{QUIT} from the client; \code{OK},
+    \code{ERR}, \code{INFO}, \code{MSG}, \code{SHUTDOWN} from the server.
+    Because TCP is a byte stream, the newline is what separates
+    messages.''
+  \item \textbf{Shared data and synchronization.} ``Threads share the
+    online-users map, the message store and the sockets. Each is protected
+    by a mutex: \code{onlineMutex}, \code{storageMutex}, and one write
+    mutex \emph{per client socket}, so a slow client only delays itself.
+    We take locks in a fixed global order, which makes circular wait, and
+    therefore deadlock, impossible.''
+  \item \textbf{Persistence.} ``Messages are kept in memory and in
+    \file{messages.txt}: new messages are appended; deletions rewrite the
+    file through a temporary file and an atomic \fn{rename}. Messages for
+    an offline user are stored as unread and delivered at their next
+    login.''
+  \item \textbf{Shutdown and failures.} ``Ctrl+C sets a flag in a signal
+    handler; the main thread then sends \code{SHUTDOWN} to every client,
+    shuts their sockets down and joins every thread. A client that crashes
+    is detected because \fn{recv} returns 0; one that stops reading is cut
+    off by a 2-second send timeout.''
+  \item \textbf{Testing.} ``55 unit tests, including concurrency tests: 500
+    concurrent saves, 5 simultaneous logins with the same name, a stuck
+    client, and 200 rounds of a login racing a message.''
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{Member sections}
+
+The work distribution is the one stated in \file{design.pdf}, Section 13.
+Each member should master their own section completely and read the
+others'. The ``hard questions'' are short versions; the full answers and
+follow-ups are in Chapter~\ref{ch:questions}.
+
+% ---------------------------------------------------------------------
+\subsection{Mohsin: server side (\file{server.cpp}, \file{common.h})}
+
+\textbf{What to say (1 minute).} ``I wrote the server's skeleton: the
+listening socket, the main loop with \fn{select}, one thread per client,
+signal handling and graceful shutdown, plus the line-based send and
+receive helpers. The decision I'd highlight: Ctrl+C only sets a flag, and
+client threads block \code{SIGINT}, so the signal always reaches the main
+thread and interrupts \fn{select} at once.''
+
+\textbf{Five functions to explain line by line.}
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\fn{main} & \file{server.cpp:176--295}: signals, storage, socket/bind/listen, the \fn{select} loop, accept, shutdown \\
+\fn{clientThread} & \file{server.cpp:87--127}: login, command loop, logout, self-report as finished \\
+\fn{startClientThread} & \file{server.cpp:140--150}: per-thread signal masks \\
+\fn{reapFinishedThreads} & \file{server.cpp:161--173}: joining finished threads (thread ``zombies'') \\
+\fn{sendLine} / \fn{recvLine} & \file{common.h:67--99}: partial sends, \code{MSG_NOSIGNAL}, framing \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Hard questions.}
+\begin{enumerate}
+  \item \emph{Why \fn{select} if you have threads?} The main thread must
+    wait for two inputs (new connections and the keyboard) and wake up
+    regularly to notice Ctrl+C and reap threads. \fn{accept} alone would
+    block forever.
+  \item \emph{What does \code{listen(fd, 16)} mean?} Up to 16 completed
+    connections may wait in the kernel's queue for \fn{accept}.
+  \item \emph{Why \code{SO_REUSEADDR}?} To restart at once despite old
+    connections in \code{TIME_WAIT}.
+  \item \emph{Why \code{INADDR_ANY}?} Accept on every network interface:
+    loopback for local tests, Wi-Fi for the other laptops.
+  \item \emph{Why \fn{shutdown} and not \fn{close} at server shutdown?}
+    \fn{shutdown} wakes the thread blocked in \fn{recv} and keeps the fd
+    number reserved; \fn{close} happens later, in the destructor, when
+    no thread uses it any more.
+  \item \emph{What if a client thread never finishes?} Every client thread
+    is woken by \fn{shutdown} and every send has a 2-second timeout, so
+    the final \code{join()}s cannot hang forever.
+  \item \emph{Why must the signal handler not call \fn{logEvent}?} It
+    could interrupt the main thread while it holds \code{logMutex}; taking
+    it again would deadlock the thread with itself. Only async-signal-safe
+    work is allowed.
+  \item \emph{Why loop in \fn{sendLine}?} \fn{send} may accept only part of
+    the data when the send buffer is nearly full.
+  \item \emph{Why connections registered before the thread starts?} So a
+    shutdown at that exact moment still finds and closes the socket.
+  \item \emph{How many threads with 5 clients? Prove it.} Six:
+    \code{grep Threads /proc/$(pgrep -x server)/status}
+    (Section~\ref{sec:watch}).
+\end{enumerate}
+
+\textbf{Modification to master:} \code{kick <user>}
+(Section~\ref{sec:mod-kick}). It touches the main loop and needs the lock
+order.
+
+% ---------------------------------------------------------------------
+\subsection{Nakul: client side (\file{client.cpp})}
+
+\textbf{What to say (1 minute).} ``I wrote the client: the command-line
+interface, the connection and login, and the receiver thread that prints
+messages the moment they arrive. The decision I'd highlight: the client
+has two threads because it must wait for the keyboard and the network at
+the same time, and only one thread writes to the socket and only one reads
+it, so the socket needs no lock; only the screen does.''
+
+\textbf{Five functions to explain line by line.}
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\fn{main} & \file{client.cpp:167--246}: phase 1 (only \code{connect}), phase 2 (commands $\rightarrow$ protocol lines) \\
+\fn{connectAndLogin} & \file{client.cpp:127--164}: \fn{inet_pton}, \fn{connect}, synchronous login reply, exit on rejection \\
+\fn{receiverThread} & \file{client.cpp:88--120}: \code{MSG}/\code{SHUTDOWN}/\code{ERR}/\code{OK}/\code{INFO}, lost connection \\
+\fn{printLine} & \file{client.cpp:51--54}: \code{printMutex}, \texttt{'\textbackslash r'} and prompt redraw \\
+\fn{endProcess} & \file{client.cpp:71--74}: why \fn{_exit} and not \fn{exit} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Hard questions.}
+\begin{enumerate}
+  \item \emph{Why two threads?} \code{getline} and \fn{recv} both block;
+    one thread cannot wait for both.
+  \item \emph{Why does the socket need no mutex in the client?} Only the
+    main thread writes and only the receiver thread reads; reading and
+    writing a TCP socket from two threads at once is safe.
+  \item \emph{Why does the screen need one?} Both threads print; without
+    \code{printMutex}, an incoming message could appear in the middle of
+    another line.
+  \item \emph{Why \fn{_exit}?} The main thread is blocked in
+    \code{getline} holding \code{std::cin}'s lock; \fn{exit} would try to
+    flush the streams, wait for that lock and hang until Enter is pressed.
+  \item \emph{Why is \code{quitting} atomic?} It is written by one thread
+    and read by another without a lock.
+  \item \emph{Why is the login reply read in the main thread?} The
+    receiver does not exist yet; on \code{ERR} the client must print the
+    reason and exit, as the specification says.
+  \item \emph{Why \code{detach()} the receiver instead of joining it?} The
+    process ends with \code{return} or \fn{_exit}, which ends all threads;
+    nobody needs to wait for it.
+  \item \emph{What happens when the server is killed?} \fn{recv} returns 0,
+    the receiver prints \code{Lost connection to the server.} and ends the
+    process.
+  \item \emph{Does the client store anything?} No: nothing is written to
+    disk. History lives only on the server (specification requirement).
+  \item \emph{Why only numeric IPs?} \fn{inet_pton} parses addresses, not
+    names. \fn{getaddrinfo} would add DNS names.
+\end{enumerate}
+
+\textbf{Modification to master:} \code{sendmessage bob,carol hi}
+(Section~\ref{sec:mod-multi}), a client-only change.
+
+% ---------------------------------------------------------------------
+\subsection{Sahil: messaging and storage (\file{commands.cpp}, \file{storage.cpp})}
+
+\textbf{What to say (1 minute).} ``I wrote the message routing and the
+storage: what each command does on the server, how a message reaches an
+online user or waits for an offline one, and how history is saved,
+retrieved and deleted. The decision I'd highlight: the message is saved
+and the receiver is looked up in one critical section, so a message can
+never be lost when the receiver logs in at the same moment.''
+
+\textbf{Five functions to explain line by line.}
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\fn{handleCommand} & \file{commands.cpp:194--292}: SEND (online, offline, invalid), GET, DELETE, LIST, QUIT \\
+\fn{saveMessage} / \fn{appendToDisk} & \file{storage.cpp:160--170}, \file{100--104}: memory plus one \code{O_APPEND} write \\
+\fn{takeUnreadMessages} & \file{storage.cpp:206--217}: find, mark read and save under one lock \\
+\fn{writeAllToDisk} & \file{storage.cpp:81--90}: temporary file and atomic \fn{rename} \\
+\fn{parseMessage} / \fn{initStorage} & \file{storage.cpp:55--71}, \file{118--148}: file format, loading, dropping broken lines \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Hard questions.}
+\begin{enumerate}
+  \item \emph{How is an offline message delivered later?} Saved with
+    \code{unread=1}; at login \fn{takeUnreadMessages} returns and clears
+    them, and \fn{handleLogin} sends them.
+  \item \emph{Can a message be lost if bob logs in while alice sends?} No:
+    both the lookup-and-save in SEND and the insert-and-collect in login
+    happen under \code{onlineMutex}, so one happens entirely first
+    (Section~\ref{sec:race-offline}).
+  \item \emph{Why a vector?} Arrival order is the display and file order;
+    appends are cheap; scans are $O(M)$.
+  \item \emph{What if the message contains \code{|}?} Only the first
+    three \code{|} are separators; the text is the last field.
+  \item \emph{What if the server crashes during a rewrite?} The old file
+    is untouched until the atomic \fn{rename}.
+  \item \emph{What if it crashes during an append?} At most a half line;
+    \fn{initStorage} skips broken lines and rewrites the file cleanly.
+  \item \emph{Why append for new messages but rewrite for delete?}
+    Appending is one short write; changing old lines in place in a text
+    file is not possible, so we rewrite.
+  \item \emph{Are messages safe if the server is killed?} Yes, they are in
+    the page cache; only a power cut can lose the last seconds (no
+    \fn{fsync}).
+  \item \emph{Why does \fn{getConversation} return a copy?} So the caller
+    can send the lines after \code{storageMutex} is released.
+  \item \emph{Any bug you know of?} Yes, two (Chapter~\ref{ch:questions},
+    Known limitations): a near-4096-character message can make the
+    forwarded line too long, and \fn{writeAllToDisk} renames without
+    checking that the writes succeeded. Knowing your own bugs impresses
+    examiners.
+\end{enumerate}
+
+\textbf{Modification to master:} \code{getmessages <user> [count]}
+(Section~\ref{sec:mod-count}).
+
+% ---------------------------------------------------------------------
+\subsection{Soummil: concurrency, synchronization and testing (\file{tests.cpp}, the locks)}
+
+\textbf{What to say (1 minute).} ``I was responsible for the concurrency
+design and the tests: which data is shared, which mutex protects it, the
+lock order that rules out deadlock, and the tests that try to break it. The
+decision I'd highlight: one write lock per client instead of one global
+lock, plus a send timeout, so a client that stops reading can never freeze
+the server.''
+
+\textbf{Five functions to explain line by line.}
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+\fn{handleLogin} & \file{commands.cpp:126--188}: write lock held through login, check-and-insert under \code{onlineMutex} \\
+\fn{sendTo} / \fn{sendWhileLocked} & \file{commands.cpp:99--102}, \file{86--90}: per-client lock, shut down on failure \\
+\code{Connection} & \file{commands.h:42--54}, \file{commands.cpp:60--69}: \code{shared_ptr} lifetime, send timeout, close in destructor \\
+\fn{testConcurrency} & \file{tests.cpp:249--284}: 500 concurrent saves; 5 simultaneous \code{carol} logins, exactly one wins \\
+\fn{testStuckClient} / \fn{testLoginRace} & \file{tests.cpp:287}, \file{345}: a non-reading client cannot block others; 200 racing login/send rounds \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Hard questions.}
+\begin{enumerate}
+  \item \emph{List every shared variable and its lock.} The table in
+    Section~\ref{sec:sync}; seven mutexes in total.
+  \item \emph{State the lock order and prove no deadlock.} Write lock
+    $\rightarrow$ \code{onlineMutex} $\rightarrow$ \code{storageMutex}
+    $\rightarrow$ \code{logMutex}; every waiting thread waits for a
+    higher-numbered lock than it holds, so no cycle, so no circular wait
+    (Section~\ref{sec:lockorder}).
+  \item \emph{Why is \fn{sendWhileLocked} used inside \fn{handleLogin}?}
+    It already holds the write lock; \fn{sendTo} would lock the same
+    non-recursive mutex again and deadlock with itself.
+  \item \emph{Why hold the write lock during login?} So no \code{MSG} can
+    reach the client before \code{OK Welcome} (Section~\ref{sec:race-welcome}).
+  \item \emph{Why \code{shared_ptr} for connections?} The socket is
+    closed only when no thread can still send to it, so its fd number
+    cannot be reused by a new client too early.
+  \item \emph{How does the stuck-client test work?} It shrinks bob's
+    socket buffer and a 1-second send timeout, never reads it, and has
+    alice flood it from another thread. Meanwhile carol's \code{LIST} must
+    be answered in under 0.25\,s, the flood must time out, and bob's end
+    must then see end-of-file: the server cut him off.
+  \item \emph{Do your tests prove there are no races?} No test can prove
+    that; they make races likely (many threads, many rounds) and check
+    the invariants. The argument for correctness is the lock design; the
+    tests are evidence. Mutation testing (Chapter~\ref{ch:testing})
+    shows they catch the bugs they target.
+  \item \emph{Mutex vs semaphore vs condition variable?} Mutual exclusion
+    vs counting vs waiting for a condition; we need only the first.
+  \item \emph{What makes an uncontended lock cheap?} The futex fast path:
+    one atomic instruction, no system call (Chapter~\ref{ch:underhood}).
+  \item \emph{Why does the test program use \fn{socketpair}?} It gives two
+    connected sockets inside one process, so \fn{handleLogin} and
+    \fn{handleCommand} can be called directly, with a real socket, without
+    starting a server.
+\end{enumerate}
+
+\textbf{Modification to master:} the unit test for ``no messages to
+yourself'' (Section~\ref{sec:mod-test}), including showing that it
+\emph{fails} on the old code.
+
+% ---------------------------------------------------------------------
+\section{The demo checklist}
+\label{sec:demo-checklist}
+
+This follows the guidelines' demonstration list, using the demo script in
+\file{USAGE.md} (Section 9). \texttt{<IP>} is the server laptop's address
+(\code{hostname -I} on that laptop).
+
+\subsection*{Before you walk in}
+\begin{enumerate}
+  \item \textbf{Download the submission from Moodle} on every laptop that
+    will run a program (``No local code will be allowed''). Unzip it into a
+    fresh folder and run \code{make clean \&\& make \&\& make test}. Expect
+    \code{55 passed, 0 failed}.
+  \item On the server laptop: open TCP port 5555 in the firewall
+    (\code{USAGE.md} Section 6), find the IP with \code{hostname -I}, and
+    write it down.
+  \item From every client laptop, check the connection works on the
+    \emph{room's} network the day before. If the campus Wi-Fi blocks
+    laptops from reaching each other, bring a phone hotspot.
+  \item Check \file{users.txt} contains every name you will use (alice,
+    bob, carol, dave, eve, frank). Delete any old \file{messages.txt} for a
+    clean history.
+  \item Make the terminal font large; arrange the server window where the
+    examiner can see its log.
+\end{enumerate}
+
+\subsection*{During the demo}
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{c>{\raggedright\arraybackslash}p{2.3cm}>{\raggedright\arraybackslash}p{4.6cm}X}
+\toprule
+\textbf{\#} & \textbf{Where} & \textbf{Type} & \textbf{Show / say} \\ \midrule
+1 & server & \code{./server} & \code{Server listening on port 5555}. ``Main thread in \fn{select}.'' \\
+2 & 5 clients & \code{./client}, \code{connect <IP> alice} (bob, carol, dave, eve) & each gets \code{Welcome}; server logs \code{alice connected}. ``5 clients: 6 threads.'' \\
+3 & alice & \code{getuserlist} & \code{Online users (5): alice, bob, carol, dave, eve} \\
+4 & alice & \code{sendmessage bob hi bob} & bob sees \code{Message from alice: hi bob} at once (real time) \\
+5 & bob, carol, dave, eve & \code{sendmessage alice hello}, together & alice receives all four, each line intact. ``Per-client write lock.'' \\
+6 & alice & \code{sendmessage mallory hi} & \code{Error: User 'mallory' does not exist.} \\
+7 & 6th terminal & \code{connect <IP> alice} & \code{Login failed: ... already logged in}. ``Check-and-insert in one critical section.'' \\
+8 & bob & \code{sendmessage frank see you later} & \code{frank is offline. Message will be delivered...} \\
+9 & alice & \code{getmessages bob} & the history between alice and bob \\
+10 & alice & \code{deletemessages bob}, \code{getmessages bob} & \code{Deleted N message(s)}, then \code{No messages with bob.} \\
+11 & carol & \code{shutdown} & carol exits; \code{getuserlist} no longer shows her \\
+12 & dave & Ctrl+C in the client & server logs \code{dave disconnected}. ``\fn{recv} returned 0.'' \\
+13 & server & Ctrl+C & every client prints \code{Server shutting down...} and exits \\
+14 & server & \code{./server} & starts again; history reloaded from \file{messages.txt} \\
+15 & 6th terminal & \code{connect <IP> frank} & \code{You have 1 unread message(s):} and bob's message. ``Persistence.'' \\
+16 & any & \code{make test} & \code{55 passed, 0 failed}. ``Concurrency tests included.'' \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{tipbox}[optional, if time allows]
+  Between steps 5 and 6, run the ``OS tour'' of Section~\ref{sec:watch}
+  in a spare terminal on the server laptop: \code{Threads: 6}, the
+  \code{ps -L} sleeping states, and \code{ss -tnp}. Thirty seconds that
+  answer most thread-handling questions before they are asked.
+\end{tipbox}
+
+% ---------------------------------------------------------------------
+\section{What can go wrong live, and the fix}
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}p{3.6cm}X}
+\toprule
+\textbf{Symptom} & \textbf{Cause} & \textbf{Fix} \\ \midrule
+\code{Could not connect to X:5555 (is the server running? firewall?)} immediately & wrong IP, server not running, or the firewall rejects & check \code{hostname -I} on the server; open port 5555; try \code{connect 127.0.0.1 ...} on the server laptop itself to rule out the server \\
+\code{connect} hangs, then fails & firewall silently drops packets, or Wi-Fi ``client isolation'' & open the port; switch everyone to a phone hotspot \\
+\code{bind: Address already in use} & a server is still running (another terminal, or in the background) & \code{pkill -x server}, then start again \\
+\code{Invalid IP address: ...} & a hostname was typed & use the numeric IP, or \code{localhost} \\
+\code{Login failed: Unknown user} & name missing from \file{users.txt} & use a listed name; adding one needs a server restart \\
+\code{Login failed: ... already logged in} when not expected & that name is still connected somewhere & use another name, or \code{shutdown} the old client \\
+old messages appear in \code{getmessages} & \file{messages.txt} from a rehearsal & stop the server, \code{rm messages.txt}, restart \\
+\code{make: command not found} or compile errors & missing tools on a laptop & install \code{g++} and \code{make} beforehand (\code{sudo apt install build-essential}) \\
+an incoming message splits the line being typed & both threads write to one terminal & cosmetic only; finish typing and press Enter \\
+a client shows \code{Lost connection to the server.} & server stopped, or network dropped & restart the server; reconnect \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{warnbox}[if something breaks during the demo]
+  Stay calm and explain what you see in OS terms. ``The connection timed
+  out because the campus network isolates clients; here it is on the
+  hotspot'' earns marks; silence does not. Have the hotspot and a
+  single-laptop fallback (server and clients on one machine, using
+  \code{127.0.0.1}) ready.
+\end{warnbox}
+
+% ---------------------------------------------------------------------
+\section{The night before}
+
+\begin{itemize}
+  \item Each member: explain your five functions out loud, without notes.
+  \item Each member: apply your practice modification to a \emph{copy} of
+    the code from memory, compile, and test it. Then delete the copy.
+  \item Together: one full rehearsal of the demo checklist on the real
+    laptops, timed.
+  \item Read Chapter~\ref{ch:questions} and quiz each other, using the
+    ``Pushes'' follow-ups.
+  \item Know the three known bugs and limitations you would fix first
+    (forwarded line length, unchecked rewrite, no keepalive), and say so if
+    asked ``what would you improve?''.
+\end{itemize}

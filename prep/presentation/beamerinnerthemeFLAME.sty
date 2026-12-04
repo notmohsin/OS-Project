@@ -1,0 +1,381 @@
+%% beamerinnerthemeFLAME.sty
+%% Inner theme of the unofficial FLAME University Beamer theme:
+%% title slide (+ contour motif), section dividers, standout frames,
+%% blocks, theorems, lists, table of contents, bibliography, notes.
+%%
+%% Copyright (C) 2026 Sheikh Mohsin
+%% LPPL 1.3c or later (https://www.latex-project.org/lppl.txt).
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{beamerinnerthemeFLAME}[2026/11/27 v1.0 FLAME (unofficial) inner theme]
+
+\RequirePackage{etoolbox}
+\RequirePackage{keyval}
+\RequirePackage{tikz}
+\RequirePackage[most]{tcolorbox}
+
+\providecommand\flame@sectionpage{numeral}
+\providecommand\flame@titlemotif{true}
+\providecommand\flame@variant{light}
+
+\mode<presentation>
+
+% ===========================================================================
+% Shared geometry and helpers
+% ===========================================================================
+\ifdefined\flame@margin\else\newlength\flame@margin\setlength\flame@margin{9mm}\fi
+\newcommand\flame@twodigits[1]{\ifnum#1<10 0\fi#1}
+
+% ---------------------------------------------------------------- logo
+% \flamelogo{<file>} sets the logo; \flamelogo{} removes it.
+\newcommand\flame@logofile{logos/flame-logo-placeholder.pdf}
+\newcommand\flamelogo[1]{\def\flame@logofile{#1}}
+\newcommand\flame@fallbacklogo[1]{% a neutral drawn placeholder, never fails
+  \begin{tikzpicture}[baseline=(b.base)]
+    \node[draw=flameMuted,dashed,rounded corners=2pt,line width=0.5pt,
+          minimum height=#1,minimum width=2.6*#1,inner sep=0pt,
+          font=\sffamily\tiny,text=flameMuted,align=center] (b)
+      {your logo here};
+  \end{tikzpicture}}
+\newcommand\flame@logobox[1]{%
+  \IfFileExists{\flame@logofile}%
+    {\includegraphics[height=#1]{\flame@logofile}}%
+    {\IfFileExists{\flame@logofile.pdf}%
+      {\includegraphics[height=#1]{\flame@logofile}}%
+      {\IfFileExists{\flame@logofile.png}%
+        {\includegraphics[height=#1]{\flame@logofile}}%
+        {\flame@fallbacklogo{#1}}}}}
+% Brand rule: on dark or busy backgrounds the logo sits on a white tag.
+\newlength\flame@logoh
+\newcommand\flame@insertlogo[1]{%
+  \ifx\flame@logofile\@empty\else
+    \ifdefstring{\flame@variant}{dark}{% same outer height as the bare logo
+      \setlength\flame@logoh{#1}\addtolength\flame@logoh{-2.4mm}%
+      \tikz[baseline=(t.base)]\node[fill=flameLogoTag,rounded corners=2pt,
+        inner sep=1.2mm] (t) {\flame@logobox{\flame@logoh}};%
+    }{\flame@logobox{#1}}%
+  \fi}
+
+% ---------------------------------------------------------------- metadata
+\newcommand\flame@course{}
+\newcommand\flame@supervisor{}
+\newcommand\flame@school@name{}
+\newcommand\flame@presenterlabel{Presented by}
+\newcommand\flame@supervisorlabel{Supervisor}
+\newcommand\course[1]{\def\flame@course{#1}}
+\newcommand\supervisor[2][Supervisor]{\def\flame@supervisorlabel{#1}\def\flame@supervisor{#2}}
+\newcommand\school[1]{\def\flame@school@name{#1}}
+\newcommand\presenterlabel[1]{\def\flame@presenterlabel{#1}}
+\newcommand\insertcourse{\flame@course}
+\newcommand\insertsupervisor{\flame@supervisor}
+\newcommand\insertschool{\flame@school@name}
+
+% ===========================================================================
+% Title slide
+% ===========================================================================
+% The motif: stacked ridge lines that read as contour lines of the hills
+% around Pune, rising on the right and fading out towards the text on the
+% left. The top ridge burns in the ember gradient.
+% \flame@ridgey{<x in 0..1>}{<ridge index>} -> height as a fraction of \paperheight
+\newcommand\flame@ridgey[2]{(0.035 + 0.03*#2 + (1-0.05*#2)*(
+     0.34*exp(-((#1-0.80)/0.15)^2) + 0.20*exp(-((#1-0.56)/0.11)^2)
+   + 0.012*sin(deg(2*pi*4.3*#1 + 0.9*#2))))}
+\def\flame@motifstart{0.40}% x where the lines start (fraction of \paperwidth)
+\def\flame@motiframp{0.30}%  width of the fade-in
+\newcommand\flame@contours{%
+  \begin{scope}[shift={(current page.south west)},line cap=butt]
+    \foreach \k in {0,...,12}{%
+      \foreach \i in {0,...,23}{%
+        \pgfmathsetmacro\flame@xa{\flame@motifstart+(1-\flame@motifstart)*\i/24}%
+        \pgfmathsetmacro\flame@xb{\flame@motifstart+(1-\flame@motifstart)*(\i+1)/24}%
+        \pgfmathsetmacro\flame@ramp{min(1,max(0,(\flame@xa-\flame@motifstart)/\flame@motiframp))}%
+        \ifnum\k=12
+          \pgfmathsetmacro\flame@op{0.9*\flame@ramp}%
+          \pgfmathsetmacro\flame@p{100-\i*100/23}%
+          \draw[flameEmberA!\flame@p!flameEmberB,opacity=\flame@op,line width=0.9pt]
+            plot[domain=\flame@xa:\flame@xb,samples=4,smooth,variable=\x]
+              ({\x*\paperwidth},{\paperheight*\flame@ridgey{\x}{\k}});
+        \else
+          \pgfmathsetmacro\flame@op{\flame@contouropacity*\flame@ramp}%
+          \draw[flameContour,opacity=\flame@op,line width=0.45pt]
+            plot[domain=\flame@xa:\flame@xb,samples=4,smooth,variable=\x]
+              ({\x*\paperwidth},{\paperheight*\flame@ridgey{\x}{\k}});
+        \fi}}
+  \end{scope}}
+
+\newcommand\flame@titlemeta{%
+  \def\flame@hasauthor{}\ifx\beamer@shortauthor\@empty\else\def\flame@hasauthor{x}\fi
+  \begingroup
+  \setlength{\tabcolsep}{0pt}%
+  \begin{tabular}[t]{@{}l@{\hspace{9mm}}l@{}}
+    \ifx\flame@hasauthor\@empty\else
+      {\usebeamerfont{title meta label}\usebeamercolor[fg]{title meta label}\flame@presenterlabel}
+    \fi
+    &
+    \ifx\flame@supervisor\@empty\else
+      {\usebeamerfont{title meta label}\usebeamercolor[fg]{title meta label}\flame@supervisorlabel}
+    \fi
+    \\[-0.2ex]
+    \ifx\flame@hasauthor\@empty\else
+      {\usebeamerfont{author}\usebeamercolor[fg]{author}%
+       \begin{tabular}[t]{@{}l@{}}\insertauthor\end{tabular}}%
+    \fi
+    &
+    \ifx\flame@supervisor\@empty\else
+      {\usebeamerfont{author}\usebeamercolor[fg]{author}%
+       \begin{tabular}[t]{@{}l@{}}\flame@supervisor\end{tabular}}%
+    \fi
+  \end{tabular}\par
+  \endgroup
+  \vskip 2.6mm
+  {\usebeamerfont{institute}\usebeamercolor[fg]{institute}%
+    \ifx\flame@course\@empty\else\flame@course\par\fi
+    \ifx\flame@school@name\@empty
+      \ifx\insertinstitute\@empty\else\insertinstitute\par\fi
+    \else
+      \flame@school@name\ifx\insertinstitute\@empty\else, \insertinstitute\fi\par
+    \fi
+    \ifx\insertdate\@empty\else{\usebeamercolor[fg]{date}\insertdate}\par\fi}%
+}
+
+\setbeamertemplate{title page}{%
+  \ifdefstring{\flame@titlemotif}{true}{%
+    \begin{tikzpicture}[remember picture,overlay]\flame@contours\end{tikzpicture}%
+  }{}%
+  % Wide logos (wordmarks) sit top-left at 9mm. Tall ones (shields, crests:
+  % narrower than 1.4x their height) would be illegible at 9mm, so they go
+  % top-right at 15mm, which stays above the title's first line.
+  \sbox\flame@logosbox{\flame@logobox{10mm}}%
+  \begin{tikzpicture}[remember picture,overlay]
+    \ifdim\wd\flame@logosbox<1.4\ht\flame@logosbox
+      \node[anchor=north east,inner sep=0pt]
+        at ([xshift=-12mm,yshift=-6.5mm]current page.north east) {\flame@insertlogo{15mm}};
+    \else
+      \node[anchor=north west,inner sep=0pt]
+        at ([xshift=12mm,yshift=-9mm]current page.north west) {\flame@insertlogo{9mm}};
+    \fi
+  \end{tikzpicture}%
+  % One column, pinned to the page: title block at the top, meta block at the
+  % bottom, \vfill between. A long title pushes the meta down instead of
+  % overlapping it.
+  \setlength\flame@titlecolht{\paperheight}%
+  \addtolength\flame@titlecolht{-32mm}%
+  \begin{tikzpicture}[remember picture,overlay]
+    \node[anchor=north west,inner sep=0pt]
+      at ([xshift=12mm,yshift=-23mm]current page.north west) {%
+      \parbox[t][\flame@titlecolht][t]{0.82\paperwidth}{%
+        \raggedright
+        \parbox[t]{0.76\paperwidth}{\raggedright
+          {\usebeamerfont{title}\usebeamercolor[fg]{title}\linespread{1.0}\selectfont\inserttitle\par}%
+          \ifx\insertsubtitle\@empty\else
+            \vskip 1.6mm
+            {\usebeamerfont{subtitle}\usebeamercolor[fg]{subtitle}\insertsubtitle\par}%
+          \fi}\par
+        \vskip 4mm
+        \begin{tikzpicture}
+          \shade[left color=flameEmberA,right color=flameEmberB] (0,0) rectangle (22mm,1.1pt);
+        \end{tikzpicture}\par
+        \vskip 0pt plus 1fill
+        \flame@titlemeta}};
+  \end{tikzpicture}%
+}
+\newlength\flame@titlecolht
+\newsavebox\flame@logosbox
+\def\maketitle{%
+  \ifbeamer@inframe
+    \titlepage
+  \else
+    \frame[plain,noframenumbering]{\titlepage}%
+  \fi}
+\def\titlepage{\usebeamertemplate{title page}}
+
+% ===========================================================================
+% Section dividers ("big numeral", editorial)
+% ===========================================================================
+\newlength\flame@numeralwd
+\defbeamertemplate{section page}{numeral}{%
+  \settowidth\flame@numeralwd{\usebeamerfont{section numeral}\flame@twodigits{\insertsectionnumber}}%
+  \addtolength\flame@numeralwd{10mm}% gap + left indent
+  \begin{tikzpicture}
+    \node[anchor=base west,inner sep=0pt,
+          font=\usebeamerfont{section numeral},text=flameAccent] (n)
+      at (0,0) {\flame@twodigits{\insertsectionnumber}};
+    \node[anchor=base west,inner sep=0pt,text width=\textwidth-\flame@numeralwd-2mm,align=left,
+          font=\usebeamerfont{section title},text=flamePrimary] (t)
+      at ([xshift=7mm]n.base east) {\insertsectionhead};
+    \shade[left color=flameEmberA,right color=flameEmberB]
+      ([yshift=5mm]t.north west) rectangle ++(18mm,1.1pt);
+    \ifx\insertsubsectionhead\@empty\else
+      \node[anchor=north west,inner sep=0pt,font=\usebeamerfont{subsection title},
+            text=flameMuted] at ([yshift=-3mm]t.south west) {\insertsubsectionhead};
+    \fi
+  \end{tikzpicture}\par}
+% Used for \section*{...} (e.g. "Backup") and for sectionpage=none fall-backs.
+\defbeamertemplate{section page}{plain}{%
+  \begin{tikzpicture}
+    \shade[left color=flameEmberA,right color=flameEmberB] (0,0) rectangle (18mm,1.1pt);
+    \node[anchor=north west,inner sep=0pt,text width=0.7\paperwidth,align=left,
+          font=\usebeamerfont{section title},text=flamePrimary] at (0,-4mm) {\insertsectionhead};
+  \end{tikzpicture}\par}
+\setbeamertemplate{section page}[numeral]
+
+\newcommand\flame@sectionframe[1]{%
+  \ifbeamer@inframe
+    {\setbeamertemplate{section page}[#1]\sectionpage}%
+  \else
+    {\setbeamertemplate{section page}[#1]%
+     \frame[plain,c,noframenumbering]{\hskip 3mm\sectionpage}}%
+  \fi}
+\newcommand\flame@applysectionpage{%
+  \ifdefstring{\flame@sectionpage}{none}{%
+    \AtBeginSection[]{}%
+  }{%
+    \AtBeginSection[\flame@sectionframe{plain}]{\flame@sectionframe{numeral}}%
+  }}
+\flame@applysectionpage
+
+% ===========================================================================
+% Standout frames:  \begin{frame}[standout] ... \end{frame}   or \standout{...}
+% ===========================================================================
+\define@key{beamerframe}{c}[true]{% truly centred frames
+  \beamer@frametopskip=0pt plus 1fill\relax
+  \beamer@framebottomskip=0pt plus 1fill\relax
+  \beamer@frametopskipautobreak=0pt plus .4\paperheight\relax
+  \beamer@framebottomskipautobreak=0pt plus .6\paperheight\relax
+  \def\beamer@initfirstlineunskip{}}
+\providebool{flame@standout}
+\define@key{beamerframe}{standout}[true]{%
+  \booltrue{flame@standout}%
+  \begingroup
+    \setkeys{beamerframe}{c}%
+    \setkeys{beamerframe}{noframenumbering}%
+    \setbeamercolor{background canvas}{use=standout,bg=standout.bg}%
+    \setbeamertemplate{frametitle}{}%
+    \setbeamertemplate{footline}{%
+      \begin{tikzpicture}
+        \useasboundingbox (0,0) rectangle (\paperwidth,6mm);
+        \shade[left color=flameEmberA,right color=flameEmberB]
+          (0,0) rectangle (\paperwidth,1.6pt);
+      \end{tikzpicture}}%
+    \centering
+    \usebeamercolor[fg]{standout}%
+    \usebeamerfont{standout}%
+    \linespread{1.05}\selectfont
+}
+\apptocmd{\beamer@reseteecodes}{%
+  \ifbool{flame@standout}{\endgroup\boolfalse{flame@standout}}{}%
+}{}{}
+\newcommand\standout[1]{\begin{frame}[standout]#1\end{frame}}
+
+% ===========================================================================
+% Blocks: a quiet tinted panel with a coloured spine on the left
+% ===========================================================================
+\tcbset{
+  flame block/.style={
+    enhanced, breakable=false,
+    arc=0pt, outer arc=0pt, boxrule=0pt,
+    colframe=flame@blockbg, colback=flame@blockbg, coltext=flame@blockfg,
+    borderline west={2.2pt}{0pt}{flame@blockrule},
+    left=7pt, right=7pt, top=3.5pt, bottom=4pt, halign=flush left,
+    before skip=1.2ex, after skip=1.2ex,
+    colbacktitle=flame@blockbg, coltitle=flame@blocktitle,
+    fonttitle=\usebeamerfont{block title}\upshape, toptitle=4pt, bottomtitle=-1pt,
+    titlerule=0pt, lefttitle=7pt,
+  },
+}
+\newcommand\flame@blockbegin[1]{%
+  \par
+  \usebeamercolor{block rule#1}\colorlet{flame@blockrule}{fg}%
+  \usebeamercolor{block title#1}\colorlet{flame@blocktitle}{fg}%
+  \usebeamercolor{block body#1}\colorlet{flame@blockbg}{bg}\colorlet{flame@blockfg}{fg}%
+  \ifx\insertblocktitle\@empty
+    \def\flame@tcbtitle{}%
+  \else
+    \def\flame@tcbtitle{title={\insertblocktitle}}%
+  \fi
+  \expandafter\flame@tcbopen\expandafter{\flame@tcbtitle}%
+  \usebeamerfont{block body#1}%
+  \setlength{\parskip}{0.4em}}
+\newcommand\flame@tcbopen[1]{\begin{tcolorbox}[flame block,#1]}
+\setbeamertemplate{block begin}{\flame@blockbegin{}}
+\setbeamertemplate{block alerted begin}{\flame@blockbegin{ alerted}}
+\setbeamertemplate{block example begin}{\flame@blockbegin{ example}}
+\setbeamertemplate{block end}{\end{tcolorbox}}
+\setbeamertemplate{block alerted end}{\end{tcolorbox}}
+\setbeamertemplate{block example end}{\end{tcolorbox}}
+
+\setbeamertemplate{theorems}[numbered]
+\setbeamertemplate{qed symbol}{\textcolor{flameAccent}{\rule{0.5em}{0.5em}}}
+
+% ===========================================================================
+% Lists
+% ===========================================================================
+\setbeamertemplate{itemize item}{%
+  \usebeamercolor[fg]{item}\raisebox{0.18em}{\tikz\fill (0,0) circle (0.19em);}}
+\setbeamertemplate{itemize subitem}{%
+  \usebeamercolor[fg]{subitem}\raisebox{0.05em}{\textendash}}
+\setbeamertemplate{itemize subsubitem}{%
+  \usebeamercolor[fg]{subitem}\raisebox{0.22em}{\tikz\fill (0,0) circle (0.12em);}}
+\setbeamertemplate{enumerate item}{%
+  \usebeamercolor[fg]{enumerate item}\textbf{\insertenumlabel.}}
+\setbeamertemplate{enumerate subitem}{%
+  \usebeamercolor[fg]{enumerate subitem}\insertenumlabel.\insertsubenumlabel}
+\setbeamertemplate{description item}{\usebeamercolor[fg]{description item}\textbf{\insertdescriptionitem}}
+\setlength{\leftmargini}{1.4em}
+\setlength{\leftmarginii}{1.3em}
+\setbeamersize{description width=2.6cm}
+
+% ===========================================================================
+% Table of contents / agenda
+% ===========================================================================
+\setbeamertemplate{section in toc}{%
+  \leavevmode
+  \makebox[2.2em][l]{\usebeamercolor[fg]{section number projected}%
+    {\flamedisplayfont\Large\flame@twodigits{\inserttocsectionnumber}}}%
+  {\usebeamerfont{section in toc}\usebeamercolor[fg]{section in toc}\inserttocsection}\par\vskip 0.6ex}
+\setbeamertemplate{section in toc shaded}[default][35]
+\setbeamertemplate{subsection in toc}{%
+  \leavevmode\hskip 2.4em{\usebeamerfont{subsection in toc}\usebeamercolor[fg]{subsection in toc}%
+  \inserttocsubsection}\par}
+\setbeamertemplate{subsection in toc shaded}[default][35]
+
+% ===========================================================================
+% Bibliography (works with biblatex and with BibTeX)
+% ===========================================================================
+\setbeamertemplate{bibliography item}{%
+  \usebeamercolor[fg]{bibliography item}%
+  \flame@biblabel}
+% numeric styles show their label; author-year styles get a small square
+\newcommand\flame@biblabel{%
+  \ifdefined\insertbiblabel
+    \setbox0=\hbox{\insertbiblabel}%
+    \ifdim\wd0>0.5pt \insertbiblabel\else\flame@bibsquare\fi
+  \else\flame@bibsquare\fi}
+\newcommand\flame@bibsquare{\raisebox{0.2em}{\tikz\fill (0,0) rectangle (0.32em,0.32em);}}
+
+% ===========================================================================
+% Misc: captions, footnotes, notes, spacing
+% ===========================================================================
+\setbeamertemplate{caption}[numbered]
+\setbeamertemplate{caption label separator}{: }
+\setbeamertemplate{footnote}{%
+  \parindent 0em\noindent\raggedright
+  \usebeamercolor{footnote}\hbox to 0.9em{\hfil\insertfootnotemark}\insertfootnotetext\par}
+\setbeamertemplate{note page}{%
+  \setlength{\parskip}{0.4em}%
+  \vskip 4mm
+  \noindent
+  \begin{minipage}[t]{0.30\textwidth}\vspace{0pt}\insertslideintonotes{0.25}\end{minipage}\hfill
+  \begin{minipage}[t]{0.66\textwidth}\vspace{0pt}\raggedright
+    {\usebeamercolor[fg]{note title}\flamedisplayfont\large\insertframetitle\par}
+    {\usebeamercolor[fg]{note date}\scriptsize\insertshorttitle\ \textperiodcentered\ frame~\insertframenumber\par}
+  \end{minipage}\par
+  \vskip 3mm
+  {\color{flameRule}\hrule height 0.4pt}
+  \vskip 3mm
+  \small\insertnote}
+
+\setlength{\parskip}{0.45em}
+\linespread{1.12}
+
+\mode<all>
+\endinput
